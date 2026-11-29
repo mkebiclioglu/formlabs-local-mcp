@@ -2,6 +2,7 @@ name: Integration (real PreFormServer)
 
 on:
   workflow_dispatch:
+  pull_request: # only PreFormServer update PRs run it; preform-automerge.yml merges those on success
   schedule:
     - cron: "17 6 * * 1" # weekly, catches new PreFormServer releases
 
@@ -10,6 +11,7 @@ permissions:
 
 jobs:
   install-and-smoke:
+    if: github.event_name != 'pull_request' || startsWith(github.head_ref, 'preform-update/')
     strategy:
       fail-fast: false
       matrix:
@@ -34,6 +36,7 @@ jobs:
 
   wine:
     name: Linux via Wine (WineHQ devel, Xvfb)
+    if: github.event_name != 'pull_request' || startsWith(github.head_ref, 'preform-update/')
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
