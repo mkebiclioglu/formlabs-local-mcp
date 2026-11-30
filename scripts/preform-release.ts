@@ -47,12 +47,13 @@ const notes: string[] = [];
 for (const row of html.match(/<tr>[\s\S]*?<\/tr>/g) ?? []) {
   const versions = [...row.matchAll(/\/PreFormServer\/Release\/(\d+\.\d+\.\d+)\//g)].map((m) => m[1]!);
   if (!versions.some((v) => cmp(v, tracked) > 0)) continue;
-  const text = row
-    .replace(/<li[^>]*>/g, "\n- ")
-    .replace(/<(br|p|tr|td)[^>]*>/g, "\n")
-    .replace(/<[^>]+>/g, "")
-    .replace(/&amp;/g, "&")
+  // Plain text for Claude to read; it is never rendered as HTML.
+  let text = row.replace(/<li[^>]*>/g, "\n- ").replace(/<(br|p|tr|td)[^>]*>/g, "\n");
+  while (/<[^>]*>/.test(text)) text = text.replace(/<[^>]*>/g, "");
+  text = text
+    .replace(/[<>]/g, "")
     .replace(/&nbsp;/g, " ")
+    .replace(/&amp;/g, "&") // last, so "&amp;nbsp;" stays "&nbsp;"
     .replace(/\n\s*\n+/g, "\n")
     .trim();
   notes.push(text);
