@@ -91,7 +91,7 @@ No printer yet? PreFormServer ships a built-in virtual printer for every model
 `print_to_printer` with `"Form 4"` runs the whole job upload against one, so a
 pipeline can be rehearsed end to end before hardware arrives. The integration
 tests do exactly that on macOS, Windows and Linux.
-Tracks Formlabs Local API **1.0.4** (PreFormServer 3.65.1). The installer picks the Apple Silicon
+Tracks Formlabs Local API **1.0.5** (PreFormServer 3.65.2). The installer picks the Apple Silicon
 build on arm64 Macs and the Intel build elsewhere, falling back to Intel for releases that only ship it.
 A daily workflow opens a pull request when Formlabs ships a newer PreFormServer; one that only
 updates the tracked version merges itself once the integration tests pass against the new release.
