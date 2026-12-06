@@ -33,7 +33,7 @@ jobs:
           BRANCH: ${{ github.event.workflow_run.head_branch }}
           SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
-          pr=$(gh pr list -R "$GITHUB_REPOSITORY" --head "$BRANCH" --state open --json number,author,headRefOid,labels,files --jq '.[0] // empty')
+          pr=$(gh pr list -R "$GITHUB_REPOSITORY" --head "$BRANCH" --state open --json number,author,headRefOid,labels,files,isCrossRepository --jq '[.[] | select(.isCrossRepository | not)] | .[0] // empty')
           [ -n "$pr" ] || { echo "No open PR for $BRANCH"; exit 0; }
           num=$(jq -r .number <<<"$pr")
           [ "$(jq -r .author.login <<<"$pr")" = "app/$BOT" ] || { echo "#$num was not opened by $BOT"; exit 0; }

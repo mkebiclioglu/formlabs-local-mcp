@@ -295,3 +295,10 @@ export function loadConfig(opts: LoadOptions = {}): Config {
   };
   return cfg;
 }
+
+/**
+ * Working directory for the system tools this server runs (tar, PowerShell, ssh). Windows looks for a
+ * bare command name in the child's working directory before PATH, and ours may be a project somebody
+ * else wrote, where a planted tar.exe would run instead of the real one. Other platforms search PATH only.
+ */
+export const TOOL_CWD: { cwd?: string } = process.platform === "win32" ? { cwd: process.env["SystemRoot"] || "C:\\Windows" } : {};
