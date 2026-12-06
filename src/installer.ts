@@ -15,10 +15,11 @@ import { fileURLToPath } from "node:url";
 import { createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
-import { DOWNLOAD_PAGE, managedExecutable, managedInstallDir, type Config, type Platform } from "./config.js";
+import { DOWNLOAD_PAGE, TOOL_CWD, managedExecutable, managedInstallDir, type Config, type Platform } from "./config.js";
 import { checkZipEntries, extractZipNode, listZipEntries } from "./zip.js";
 
-const run = promisify(execFile);
+const exec = promisify(execFile);
+const run = (file: string, args: string[]) => exec(file, args, TOOL_CWD);
 
 export const FORMLABS_TEAM_ID = "KVPE3R79SR"; // Developer ID Application: Formlabs Inc.
 export const FORMLABS_BUNDLE_ID = "com.formlabs.PreFormServer";

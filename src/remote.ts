@@ -21,7 +21,7 @@ import { statSync } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 import { type Backend, namesInServerDir, waitUntilReachable } from "./backend.js";
-import { validateRemoteHost, type Config, type RemoteConfig } from "./config.js";
+import { TOOL_CWD, validateRemoteHost, type Config, type RemoteConfig } from "./config.js";
 import { READY_TOKEN } from "./preform.js";
 import { createInterface } from "node:readline";
 
@@ -105,7 +105,7 @@ export class RemoteBackend implements Backend {
     if (this.remote.spawn) spec.command = remoteStartSnippet(remotePort, this.remote.serverPath, this.cfg.telemetry);
     const args = sshArgs(this.remote, spec);
     this.log(`[remote] ssh ${args.join(" ")}`);
-    const proc = spawn("ssh", args, { env: this.env, stdio: ["ignore", "pipe", "pipe"] });
+    const proc = spawn("ssh", args, { env: this.env, stdio: ["ignore", "pipe", "pipe"], ...TOOL_CWD });
     this.session = proc;
     if (this.remote.spawn) {
       await new Promise<void>((resolve, reject) => {
@@ -140,12 +140,12 @@ export class RemoteBackend implements Backend {
   }
 
   private async ssh(command: string): Promise<string> {
-    const { stdout } = await run("ssh", [...this.sshBase(), "--", validateRemoteHost(this.remote.host), command], { env: this.env });
+    const { stdout } = await run("ssh", [...this.sshBase(), "--", validateRemoteHost(this.remote.host), command], { env: this.env, ...TOOL_CWD });
     return stdout;
   }
 
   private async scp(from: string, to: string): Promise<void> {
-    await run("scp", [`-P${this.remote.port}`, "-oBatchMode=yes", "-q", "--", from, to], { env: this.env });
+    await run("scp", [`-P${this.remote.port}`, "-oBatchMode=yes", "-q", "--", from, to], { env: this.env, ...TOOL_CWD });
   }
 
   async ensureStaging(): Promise<string> {
