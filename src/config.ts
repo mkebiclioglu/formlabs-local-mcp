@@ -17,6 +17,10 @@ export type Platform = "darwin" | "win32" | "linux";
 export const DEFAULT_PORT = 44388;
 export const DOWNLOAD_PAGE = "https://formlabs.com/support/Formlabs-API-downloads-and-release-notes";
 
+/** Which tools the server exposes: everything, everything but printing and account, or read-only. */
+export type ToolProfile = "all" | "prep" | "read";
+export const TOOL_PROFILES: readonly ToolProfile[] = ["all", "prep", "read"];
+
 export type Credentials = { username: string; password: string } | { accessToken: string };
 
 export interface RemoteConfig {
@@ -53,6 +57,12 @@ export interface Config {
   allowedPaths: string[];
   allowHiddenPaths: boolean;
   allowRemoteLogin: boolean;
+  /** FORMLABS_TOOLS: which tools are registered at all. */
+  toolProfile: ToolProfile;
+  /** FORMLABS_DISABLED_TOOLS: tool names removed on top of the profile. */
+  disabledTools: string[];
+  /** FORMLABS_ALLOWED_PRINTERS: if set, print_to_printer only accepts these printer names (case-insensitive). */
+  allowedPrinters: string[] | undefined;
   /** Allow installing a PreFormServer whose signature cannot be checked on this platform. */
   installUnverified: boolean;
   credentials: Credentials | undefined;
@@ -225,6 +235,14 @@ export function loadConfig(opts: LoadOptions = {}): Config {
         .map((s) => path.resolve(expandHome(s, home)))
     : [home];
 
+  const profileRaw = (env["FORMLABS_TOOLS"] ?? "").trim().toLowerCase() || "all";
+  if (!(TOOL_PROFILES as readonly string[]).includes(profileRaw)) {
+    throw new Error(`FORMLABS_TOOLS must be all, prep or read, got ${JSON.stringify(env["FORMLABS_TOOLS"])}`);
+  }
+  const list = (raw: string | undefined) => (raw ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+  const disabledTools = list(env["FORMLABS_DISABLED_TOOLS"]);
+  const printers = list(env["FORMLABS_ALLOWED_PRINTERS"]);
+
   let credentials: Credentials | undefined;
   if (env["FORMLABS_ACCESS_TOKEN"]) credentials = { accessToken: env["FORMLABS_ACCESS_TOKEN"] };
   else if (env["FORMLABS_USERNAME"] && env["FORMLABS_PASSWORD"]) {
@@ -250,6 +268,9 @@ export function loadConfig(opts: LoadOptions = {}): Config {
     allowHiddenPaths: envBool(env, "FORMLABS_ALLOW_HIDDEN_PATHS", false),
     allowRemoteLogin: envBool(env, "FORMLABS_ALLOW_REMOTE_LOGIN", false),
     installUnverified: envBool(env, "PREFORM_INSTALL_UNVERIFIED", false),
+    toolProfile: profileRaw as ToolProfile,
+    disabledTools,
+    allowedPrinters: printers.length ? printers : undefined,
     credentials,
     remote,
     summary() {
@@ -264,6 +285,9 @@ export function loadConfig(opts: LoadOptions = {}): Config {
         allowedPaths: this.allowedPaths,
         allowHiddenPaths: this.allowHiddenPaths,
         telemetry: this.telemetry,
+        tools: this.toolProfile,
+        disabledTools: this.disabledTools,
+        allowedPrinters: this.allowedPrinters ?? "any",
         remote: this.remote ? { host: this.remote.host, port: this.remote.port, spawn: this.remote.spawn } : undefined,
         credentials: this.credentials ? "configured" : "none",
       };

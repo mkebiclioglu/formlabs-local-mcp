@@ -44,6 +44,10 @@ The short version, with details in the README's Security section:
 - `login` reads credentials from the environment and never returns tokens to the
   model. It refuses non-loopback servers unless you opt in.
 - PreFormServer runs only while an MCP client is connected, with telemetry off.
+- The MCP server talks stdio only and opens no network port.
+- `FORMLABS_TOOLS` (`all`, `prep`, `read`), `FORMLABS_DISABLED_TOOLS` and
+  `FORMLABS_ALLOWED_PRINTERS` remove tools or printers at the server, so a client
+  cannot use them however it is prompted. Tool annotations alone are only hints.
 
 One limitation to know: PreFormServer listens on all network interfaces on port
 44388 and has no option to bind loopback only. Keep your OS firewall on when you

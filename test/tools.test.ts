@@ -4,7 +4,8 @@ import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createApp, type AppContext } from "../src/app.js";
 import { PreFormError } from "../src/client.js";
-import { tools, toolByName, callTool } from "../src/tools.js";
+import { tools, toolByName, callTool, enabledTools } from "../src/tools.js";
+import { instructions } from "../src/server.js";
 import { fakePreform, json, makeConfig, tmp } from "./helpers.js";
 
 const servers: Server[] = [];
@@ -300,5 +301,55 @@ describe("app lifecycle", () => {
     const a: AppContext = app;
     expect(a.config.allowedPaths).toHaveLength(1);
     expect(a.client).toBeTruthy();
+  });
+});
+
+describe("tool profiles", () => {
+  const all = tools.map((t) => t.name);
+  const names = (cfg: Parameters<typeof enabledTools>[0]) => enabledTools(cfg).map((t) => t.name);
+
+  it("exposes every tool by default", () => {
+    expect(names(makeConfig())).toEqual(all);
+  });
+
+  it("prep drops printing and the account, keeps prep and save", () => {
+    const n = names(makeConfig({ toolProfile: "prep" }));
+    for (const off of ["print_to_printer", "login", "logout"]) expect(n).not.toContain(off);
+    for (const on of ["import_model", "auto_support", "get_print_validation", "save_form", "list_devices"]) expect(n).toContain(on);
+  });
+
+  it("read keeps only read-only tools", () => {
+    const exposed = enabledTools(makeConfig({ toolProfile: "read" }));
+    expect(exposed.length).toBeGreaterThan(5);
+    for (const t of exposed) expect(t.annotations.readOnlyHint, t.name).toBe(true);
+    expect(exposed.map((t) => t.name)).not.toContain("create_scene");
+  });
+
+  it("removes FORMLABS_DISABLED_TOOLS on top and rejects unknown names", () => {
+    const n = names(makeConfig({ disabledTools: ["delete_scene", "install_preform_server"] }));
+    expect(n).not.toContain("delete_scene");
+    expect(n).not.toContain("install_preform_server");
+    expect(n.length).toBe(all.length - 2);
+    expect(() => enabledTools(makeConfig({ disabledTools: ["print_to_printr"] }))).toThrow(/print_to_printr/);
+  });
+
+  it("server instructions follow the exposed tools", () => {
+    expect(instructions(new Set(all))).toMatch(/confirm with the user before print_to_printer/);
+    expect(instructions(new Set(names(makeConfig({ toolProfile: "prep" }))))).toMatch(/print_to_printer is disabled/);
+    expect(instructions(new Set(names(makeConfig({ toolProfile: "read" }))))).toMatch(/cannot change scenes/);
+  });
+});
+
+describe("print_to_printer allowlist", () => {
+  it("refuses printers outside FORMLABS_ALLOWED_PRINTERS before contacting PreFormServer", async () => {
+    const { app, calls } = await appWith({ "POST /scene/default/print/": (_q, _b, res) => json(res, 200, { job_id: "j1" }) }, { allowedPrinters: ["Form 4"] });
+    await expect(callTool(app, "print_to_printer", { printer: "Fuse-Loud-Otter", job_name: "x" }, noProgress)).rejects.toThrow(/PRINTER_NOT_ALLOWED/);
+    expect(calls).toEqual([]);
+  });
+
+  it("accepts a listed printer case-insensitively", async () => {
+    const { app, calls } = await appWith({ "POST /scene/default/print/": (_q, _b, res) => json(res, 200, { job_id: "j1" }) }, { allowedPrinters: ["Form 4"] });
+    await callTool(app, "print_to_printer", { printer: "form 4 ", job_name: "x" }, noProgress).catch(() => {});
+    expect(calls.map((c) => c.path)).toContain("/scene/default/print/");
   });
 });

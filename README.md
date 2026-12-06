@@ -20,7 +20,7 @@ Needs Node.js 20 or newer. Nothing else. Published on npm as
 provenance. Pin the version you tested with:
 
 ```bash
-claude mcp add --scope user formlabs -- npx -y formlabs-local-mcp@1.0.16
+claude mcp add --scope user formlabs -- npx -y formlabs-local-mcp@1.1.0
 ```
 
 Using Claude Code? The [plugin](https://mkebiclioglu.github.io/formlabs-claude-skills/)
@@ -34,7 +34,7 @@ For other MCP clients, put the same command in their config:
   "mcpServers": {
     "formlabs": {
       "command": "npx",
-      "args": ["-y", "formlabs-local-mcp@1.0.16"]
+      "args": ["-y", "formlabs-local-mcp@1.1.0"]
     }
   }
 }
@@ -46,7 +46,7 @@ tool, which downloads the current release from Formlabs, verifies Formlabs' code
 signature, and installs it into a folder you own. From a shell the same thing is:
 
 ```bash
-npx -y formlabs-local-mcp@1.0.16 install-preform
+npx -y formlabs-local-mcp@1.1.0 install-preform
 ```
 
 If you already have `PreFormServer.app` in `/Applications`, it is picked up as is.
@@ -75,7 +75,15 @@ If you already have `PreFormServer.app` in `/Applications`, it is picked up as i
 | Account | `login`, `logout`, `get_user` |
 
 Tools carry MCP annotations (`readOnlyHint`, `destructiveHint`) so clients can ask
-before `print_to_printer`, `save_form`, `install_preform_server` or any delete.
+before `print_to_printer`, `save_form`, `install_preform_server` or any delete. Annotations
+are hints the client may ignore; to take a tool away for real, use `FORMLABS_TOOLS`,
+`FORMLABS_DISABLED_TOOLS` or `FORMLABS_ALLOWED_PRINTERS` (see [Security](#security)).
+
+Orientation, supports, layout and packing are PreForm's own algorithms, run by
+PreFormServer; the model picks which ones to call and with what settings, and does not
+generate geometry. `get_print_validation`, `get_interferences` and `detect_supportedness`
+report what PreForm would flag. Open the saved `.form` in PreForm before printing a part
+that matters.
 
 Fuse X1 (`machine_type` `FUSX-1-0`, `material_code` `FLP12G01`, 0.11 mm): PreFormServer 3.65
 lists it in `list-materials`. PreFormServer 3.63 prepared jobs for it but left the family out, so
@@ -115,6 +123,9 @@ server entry (or in the `env` block of `~/.claude/settings.json` for Claude Code
 | `PREFORM_PATH_MAP` | unset | `local=remote` pairs, comma separated, for a PreFormServer that mounts your directories elsewhere, e.g. `~/jobs=Z:/jobs` for the preform-linux container. |
 | `FORMLABS_ALLOWED_PATHS` | home directory | Directories the model may read from and write to. `:`-separated (`;` on Windows). |
 | `FORMLABS_ALLOW_HIDDEN_PATHS` | `0` | Allow paths through dot-directories such as `~/.cache`. |
+| `FORMLABS_TOOLS` | `all` | Which tools exist at all: `all`; `prep` (everything except `print_to_printer`, `login`, `logout`); `read` (read-only tools only). |
+| `FORMLABS_DISABLED_TOOLS` | unset | Comma-separated tool names to remove on top of the profile, e.g. `delete_scene,delete_model`. An unknown name stops the server. |
+| `FORMLABS_ALLOWED_PRINTERS` | any | Comma-separated printer names `print_to_printer` accepts, e.g. `Form 4` to allow only the built-in virtual printer. |
 | `FORMLABS_USERNAME`, `FORMLABS_PASSWORD` | unset | Formlabs account for `login` (remote printing, Fleet Control). `FORMLABS_ACCESS_TOKEN` works too. |
 | `FORMLABS_ALLOW_REMOTE_LOGIN` | `0` | Permit `login` against a non-loopback `PREFORM_SERVER_URL`. |
 | `PREFORM_REMOTE_HOST` | unset | Run PreFormServer on another machine over ssh (see below). |
@@ -173,6 +184,21 @@ PreFormServer yourself.
 
 PreFormServer is a plain-HTTP server with no authentication that reads and writes
 files as you. This server keeps that surface small:
+
+- **No network listener of its own.** The MCP server speaks stdio to the client that
+  started it. It opens no port; the only port involved is PreFormServer's (see the end
+  of this section).
+- **Only the tools you allow.** `FORMLABS_TOOLS=prep` removes `print_to_printer`,
+  `login` and `logout`, so an agent can prepare and save jobs but cannot reach a
+  printer; `FORMLABS_TOOLS=read` leaves only read-only tools. `FORMLABS_DISABLED_TOOLS`
+  removes more by name, and `FORMLABS_ALLOWED_PRINTERS` limits `print_to_printer` to
+  named printers (`Form 4` alone means the built-in virtual printer only). Removed
+  tools are never registered, so no client or prompt can call them. Prompt-level
+  rules ("confirm before printing") and annotations are still there, but these
+  settings are the ones that hold. A suggested rollout: run `prep` until the workflow
+  is trusted, then `all` with `FORMLABS_ALLOWED_PRINTERS=Form 4` to rehearse uploads on
+  the virtual printer, then add real printers and keep your client's per-call approval
+  on `print_to_printer`.
 
 - **Path guard rails.** Every file path a tool receives must be absolute, resolve
   (symlinks included) to somewhere under `FORMLABS_ALLOWED_PATHS` (default: your

@@ -19,7 +19,7 @@ import * as z from "zod";
 import type { AppContext } from "./app.js";
 import { isRecord, PreFormError, type Json } from "./client.js";
 import { namesInServerDir } from "./backend.js";
-import { DOWNLOAD_PAGE, isLoopback, managedInstallDir } from "./config.js";
+import { DOWNLOAD_PAGE, isLoopback, managedInstallDir, type Config } from "./config.js";
 import { installPreformServer, installedVersion } from "./installer.js";
 import { FORM, FPS, IMAGE, MODEL, STL, inputPath, outputDir, outputPath } from "./paths.js";
 import { withUnlistedPrinterTypes } from "./printers.js";
@@ -57,6 +57,22 @@ export function toolByName(name: string): ToolDef {
   const t = tools.find((x) => x.name === name);
   if (!t) throw new Error(`Unknown tool ${name}`);
   return t;
+}
+
+/** Tools the `prep` profile leaves out: anything that reaches a printer or the Formlabs account. */
+export const PRINT_AND_ACCOUNT_TOOLS = ["print_to_printer", "login", "logout"] as const;
+
+/**
+ * The tools this configuration exposes. Tools outside it are never registered, so a client
+ * cannot call them whatever it is told. Unknown names in FORMLABS_DISABLED_TOOLS are an error:
+ * a typo must not silently leave a tool enabled.
+ */
+export function enabledTools(cfg: Pick<Config, "toolProfile" | "disabledTools">): ToolDef[] {
+  const unknown = cfg.disabledTools.filter((n) => !tools.some((t) => t.name === n));
+  if (unknown.length) throw new Error(`FORMLABS_DISABLED_TOOLS names unknown tools: ${unknown.join(", ")}`);
+  const off = new Set<string>(cfg.disabledTools);
+  if (cfg.toolProfile === "prep") for (const n of PRINT_AND_ACCOUNT_TOOLS) off.add(n);
+  return tools.filter((t) => !off.has(t.name) && (cfg.toolProfile !== "read" || t.annotations.readOnlyHint));
 }
 
 /** Validate args with the tool's schema and run it. Used by the server and by tests. */
@@ -130,6 +146,9 @@ tool({
       path_map: cfg.pathMap.map((m) => ({ local: m.local, remote: m.remote })),
       remote: cfg.remote ? { host: cfg.remote.host, port: cfg.remote.port, spawn: cfg.remote.spawn } : null,
       allowed_paths: cfg.allowedPaths,
+      tools: cfg.toolProfile,
+      disabled_tools: cfg.disabledTools,
+      allowed_printers: cfg.allowedPrinters ?? "any",
       credentials_configured: !!cfg.credentials,
       platform: cfg.platform,
       download_page: DOWNLOAD_PAGE,
@@ -712,7 +731,13 @@ tool({
     'Upload the scene to a printer and queue it, or start it. Confirm with the user first. `printer` is a printer serial name (e.g. "Fuse-Loud-Otter"), a local IP address, a Fleet Control queue id (requires login), or a built-in virtual printer id such as "Form 4" for a dry run without hardware. `print_now=true` starts immediately if the printer is ready; otherwise the job waits in the queue. Returns `job_id`.',
   annotations: DESTRUCTIVE,
   input: z.object({ printer: z.string(), job_name: z.string(), scene_id: sceneId, print_now: z.boolean().optional(), find_printer_timeout_seconds: z.number().int().default(30) }),
-  handler: (app, { scene_id, ...rest }, ctx) => app.client.postAsync(`/scene/${scene_id}/print/`, body(rest), progressFor(ctx, "uploading job")),
+  handler(app, { scene_id, ...rest }, ctx) {
+    const allowed = app.config.allowedPrinters;
+    if (allowed && !allowed.some((p) => p.toLowerCase() === rest.printer.trim().toLowerCase())) {
+      throw new Error(`PRINTER_NOT_ALLOWED: ${JSON.stringify(rest.printer)} is not in FORMLABS_ALLOWED_PRINTERS (${allowed.join(", ")}). Save a .form instead, or ask the user to change the setting.`);
+    }
+    return app.client.postAsync(`/scene/${scene_id}/print/`, body(rest), progressFor(ctx, "uploading job"));
+  },
 });
 
 // ---------------------------------------------------------------------------

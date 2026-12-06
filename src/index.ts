@@ -13,6 +13,7 @@ import { createApp } from "./app.js";
 import { loadConfig } from "./config.js";
 import { fetchReleases, installedVersion, installPreformServer, chooseRelease } from "./installer.js";
 import { serve, VERSION } from "./server.js";
+import { enabledTools, tools } from "./tools.js";
 
 const HELP = `formlabs-local-mcp ${VERSION}
 
@@ -63,6 +64,10 @@ async function doctor(): Promise<number> {
   if (cfg.platform === "linux" && !cfg.remote && exe?.toLowerCase().endsWith(".exe")) {
     console.log(`Linux: PreFormServer is the Windows build, run through ${cfg.launcher.join(" ") || "wine"} (Wine 11.5+ and Xvfb needed; https://github.com/mkebiclioglu/preform-linux packages this as a container)`);
   }
+  const exposed = enabledTools(cfg);
+  const hidden = tools.filter((t) => !exposed.includes(t)).map((t) => t.name);
+  console.log(`Tools: ${cfg.toolProfile} (${exposed.length} of ${tools.length}${hidden.length ? `; off: ${hidden.join(", ")}` : ""})`);
+  console.log(`Printers: ${cfg.allowedPrinters ? `only ${cfg.allowedPrinters.join(", ")}` : "any"}`);
   console.log(`Formlabs account: ${cfg.credentials ? "configured" : "not configured (only needed for remote printing)"}`);
   try {
     const { release } = chooseRelease(await fetchReleases(), cfg.platform);

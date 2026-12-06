@@ -113,3 +113,23 @@ describe("isLoopback", () => {
     expect(isLoopback(url)).toBe(expected);
   });
 });
+
+describe("tool settings", () => {
+  const load = (env: Record<string, string>) => loadConfig({ env, home: "/h", platform: "darwin", findServer: () => undefined });
+  it("defaults to all tools and any printer", () => {
+    const c = load({});
+    expect(c.toolProfile).toBe("all");
+    expect(c.disabledTools).toEqual([]);
+    expect(c.allowedPrinters).toBeUndefined();
+  });
+  it("parses FORMLABS_TOOLS, FORMLABS_DISABLED_TOOLS and FORMLABS_ALLOWED_PRINTERS", () => {
+    const c = load({ FORMLABS_TOOLS: " PREP ", FORMLABS_DISABLED_TOOLS: "delete_scene, delete_model,", FORMLABS_ALLOWED_PRINTERS: "Form 4,Fuse-Loud-Otter" });
+    expect(c.toolProfile).toBe("prep");
+    expect(c.disabledTools).toEqual(["delete_scene", "delete_model"]);
+    expect(c.allowedPrinters).toEqual(["Form 4", "Fuse-Loud-Otter"]);
+    expect(c.summary()).toMatchObject({ tools: "prep", allowedPrinters: ["Form 4", "Fuse-Loud-Otter"] });
+  });
+  it("rejects an unknown profile", () => {
+    expect(() => load({ FORMLABS_TOOLS: "readonly" })).toThrow(/FORMLABS_TOOLS/);
+  });
+});
