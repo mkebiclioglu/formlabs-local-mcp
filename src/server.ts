@@ -10,18 +10,27 @@ import { createRequire } from "node:module";
 import type { AppContext } from "./app.js";
 import { PathNotAllowed } from "./paths.js";
 import { PreFormError } from "./client.js";
-import { tools, type ToolCtx } from "./tools.js";
+import { enabledTools, type ToolCtx } from "./tools.js";
 
 const require = createRequire(import.meta.url);
 export const VERSION: string = (require("../package.json") as { version: string }).version;
 
-export const INSTRUCTIONS =
+const BASE_INSTRUCTIONS =
   "Prepares and sends 3D print jobs through a local Formlabs PreFormServer. " +
   "Typical flow: create_scene -> import_model -> auto_orient -> auto_support -> auto_layout (SLA) or auto_pack (SLS) -> " +
   "get_print_validation -> estimate_print_time -> save_form or print_to_printer. " +
   "File paths must be absolute and live under the user's home directory. " +
-  "If health_check reports PreFormServer is not installed, ask the user and then call install_preform_server. " +
-  "Always confirm with the user before print_to_printer.";
+  "If health_check reports PreFormServer is not installed, ask the user and then call install_preform_server. ";
+
+/** Server instructions, worded for the tools this configuration actually exposes. */
+export function instructions(names: ReadonlySet<string>): string {
+  if (!names.has("create_scene")) {
+    return "Inspects a local Formlabs PreFormServer read-only: scenes, models, printers, materials and print estimates. " +
+      "This configuration cannot change scenes, write files or print; say so if the user asks for that.";
+  }
+  if (names.has("print_to_printer")) return BASE_INSTRUCTIONS + "Always confirm with the user before print_to_printer.";
+  return BASE_INSTRUCTIONS + "print_to_printer is disabled in this configuration: finish with save_form and tell the user the job is ready to print from PreForm.";
+}
 
 function progressReporter(ctx: ServerContext): ToolCtx["progress"] {
   const token = ctx.mcpReq._meta?.progressToken;
@@ -46,8 +55,10 @@ function errorText(err: unknown): string {
 }
 
 export function createMcpServer(app: AppContext): McpServer {
-  const server = new McpServer({ name: "formlabs", version: VERSION }, { instructions: INSTRUCTIONS, capabilities: { tools: {} } });
-  for (const t of tools) {
+  const exposed = enabledTools(app.config);
+  const names = new Set(exposed.map((t) => t.name));
+  const server = new McpServer({ name: "formlabs", version: VERSION }, { instructions: instructions(names), capabilities: { tools: {} } });
+  for (const t of exposed) {
     server.registerTool(
       t.name,
       { description: t.description, inputSchema: t.input, annotations: t.annotations },
