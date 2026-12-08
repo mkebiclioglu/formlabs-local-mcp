@@ -15,7 +15,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
+          node-version: 24   # bundles npm 11.5+, which OIDC trusted publishing needs
           registry-url: https://registry.npmjs.org
           cache: npm
       - run: npm ci
@@ -31,6 +31,4 @@ jobs:
           gh release upload "${GITHUB_REF_NAME}" formlabs-local-mcp-*.tgz --clobber
       - name: Publish to npm (trusted publishing; only when configured)
         if: vars.NPM_PUBLISH == 'true'
-        run: |
-          npm install -g npm@latest   # OIDC trusted publishing needs npm 11.5+
-          npm publish --access public
+        run: npm publish --access public

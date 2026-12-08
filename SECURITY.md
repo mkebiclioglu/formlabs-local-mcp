@@ -30,8 +30,11 @@ npm view formlabs-local-mcp dist.attestations
 ```
 
 Publishing to npm requires 2FA and goes through trusted publishing (OIDC); there
-is no long-lived npm token anywhere. The package has two runtime dependencies,
-ships a lockfile, and every GitHub Action it uses is pinned to a commit SHA.
+is no long-lived npm token anywhere. The package has two runtime dependencies
+and ships `npm-shrinkwrap.json`, so an install of a given version always gets
+the exact dependency versions that release was tested with; a dependency update
+reaches users only through a new release. Every GitHub Action the repository
+uses is pinned to a commit SHA.
 
 ## What the server does to protect you
 

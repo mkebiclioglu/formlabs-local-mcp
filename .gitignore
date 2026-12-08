@@ -1,6 +1,7 @@
 node_modules/
 dist/
 *.tgz
+npm-shrinkwrap.json
 .DS_Store
 *.swp
 .vscode/
