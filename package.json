@@ -1,6 +1,6 @@
 {
   "name": "formlabs-local-mcp",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "MCP server for the Formlabs Local API (PreFormServer): prep and print Formlabs jobs from Claude Code and other MCP clients",
   "type": "module",
   "license": "MIT",
@@ -28,12 +28,14 @@
   "files": [
     "dist",
     "certs",
+    "npm-shrinkwrap.json",
     "README.md",
     "LICENSE"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "prepack": "npm run build",
+    "prepack": "npm run build && node scripts/make-shrinkwrap.mjs",
+    "postpack": "node scripts/make-shrinkwrap.mjs --clean",
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint src test",
@@ -42,7 +44,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/server": "^2.3.0",
-    "zod": "^4.2.0"
+    "zod": "^4.6.6"
   },
   "devDependencies": {
     "@types/node": "^26.5.1",

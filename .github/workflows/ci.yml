@@ -30,6 +30,18 @@ jobs:
       - name: README pins the current package version
         shell: bash
         run: grep -q "formlabs-local-mcp@$(node -p "require('./package.json').version")" README.md
+      - name: Published package locks its dependencies
+        shell: bash
+        run: |
+          npm pack
+          tar -xzOf formlabs-local-mcp-*.tgz package/npm-shrinkwrap.json | node -e "
+            const { packages } = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+            const locked = require('./package-lock.json').packages;
+            const sdk = 'node_modules/@modelcontextprotocol/server';
+            if (packages[sdk].version !== locked[sdk].version) throw new Error('SDK version differs from package-lock.json');
+            if (Object.values(packages).some((p) => p.dev)) throw new Error('dev packages in the published lockfile');"
+          test ! -e npm-shrinkwrap.json
+          rm formlabs-local-mcp-*.tgz
       - name: Server answers over stdio without PreFormServer
         shell: bash
         run: |

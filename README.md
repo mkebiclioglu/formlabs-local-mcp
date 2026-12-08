@@ -20,7 +20,7 @@ Needs Node.js 20 or newer. Nothing else. Published on npm as
 provenance. Pin the version you tested with:
 
 ```bash
-claude mcp add --scope user formlabs -- npx -y formlabs-local-mcp@1.1.1
+claude mcp add --scope user formlabs -- npx -y formlabs-local-mcp@1.1.2
 ```
 
 Using Claude Code? The [plugin](https://mkebiclioglu.github.io/formlabs-claude-skills/)
@@ -34,7 +34,7 @@ For other MCP clients, put the same command in their config:
   "mcpServers": {
     "formlabs": {
       "command": "npx",
-      "args": ["-y", "formlabs-local-mcp@1.1.1"]
+      "args": ["-y", "formlabs-local-mcp@1.1.2"]
     }
   }
 }
@@ -46,7 +46,7 @@ tool, which downloads the current release from Formlabs, verifies Formlabs' code
 signature, and installs it into a folder you own. From a shell the same thing is:
 
 ```bash
-npx -y formlabs-local-mcp@1.1.1 install-preform
+npx -y formlabs-local-mcp@1.1.2 install-preform
 ```
 
 If you already have `PreFormServer.app` in `/Applications`, it is picked up as is.
@@ -219,7 +219,10 @@ files as you. This server keeps that surface small:
   parsed as an ssh option, binds the forward to 127.0.0.1, and sanitizes staged
   file names.
 - **Supply chain.** Two runtime dependencies (`@modelcontextprotocol/server`, `zod`),
-  a lockfile, SHA-pinned GitHub Actions, Dependabot, CodeQL. Releases are published
+  locked to exact versions in the published package (`npm-shrinkwrap.json`), so
+  `npx formlabs-local-mcp@X.Y.Z` installs the dependency tree that release was
+  tested with and nothing newer. SHA-pinned GitHub Actions, Dependabot, CodeQL.
+  Releases are published
   from CI with npm provenance and 2FA-only access, so `npm audit signatures` can
   check that what you installed came from a tagged commit here.
 
