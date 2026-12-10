@@ -22,7 +22,7 @@ import { namesInServerDir } from "./backend.js";
 import { DOWNLOAD_PAGE, isLoopback, managedInstallDir, type Config } from "./config.js";
 import { installPreformServer, installedVersion } from "./installer.js";
 import { FORM, FPS, IMAGE, MODEL, STL, inputPath, outputDir, outputPath } from "./paths.js";
-import { withUnlistedPrinterTypes } from "./printers.js";
+import { machineTypeIds, withUnlistedPrinterTypes } from "./printers.js";
 
 export interface ToolCtx {
   progress(fraction: number, message: string): Promise<void>;
@@ -137,8 +137,8 @@ tool({
       mode: app.backend.mode,
       installed,
       executable: exe ?? null,
-      version: installed ? ((await installedVersion(exe, cfg)) ?? null) : null,
-      managed_install_dir: managedInstallDir(cfg.platform, cfg.home, cfg.env),
+      version: (await installedVersion(exe, cfg)) ?? null,
+      managed_install_dir: managedInstallDir(cfg),
       base_url: cfg.baseUrl,
       spawn: cfg.spawn,
       launcher: cfg.launcher,
@@ -655,18 +655,21 @@ tool({
 // Export
 // ---------------------------------------------------------------------------
 
+/** Check an output file path, have `write` make PreFormServer produce it, and bring the file to that path. */
+async function saveFile(app: AppContext, file: string, extensions: string[], write: (target: string) => Promise<unknown>) {
+  const local = outputPath(file, app.config, extensions);
+  await write(await app.backend.outputPath(local));
+  await app.backend.collectOutput(local);
+  return { status: "saved", file: local };
+}
+
 tool({
   name: "save_form",
   description: "Save the scene as a .form file at an absolute path. Overwrites silently, so confirm with the user first if the file already exists.",
   annotations: DESTRUCTIVE,
   input: z.object({ file: z.string(), scene_id: sceneId }),
-  async handler(app, { file, scene_id }, ctx) {
-    const local = outputPath(file, app.config, FORM);
-    const target = await app.backend.outputPath(local);
-    await app.client.postAsync(`/scene/${scene_id}/save-form/`, { file: target }, progressFor(ctx, "saving"));
-    await app.backend.collectOutput(local);
-    return { status: "saved", file: local };
-  },
+  handler: (app, { file, scene_id }, ctx) =>
+    saveFile(app, file, FORM, (target) => app.client.postAsync(`/scene/${scene_id}/save-form/`, { file: target }, progressFor(ctx, "saving"))),
 });
 
 tool({
@@ -674,13 +677,8 @@ tool({
   description: "Render the scene to a .png or .webp at an absolute path. `view_type` is ZOOM_ON_MODELS, FULL_BUILD_VOLUME or FULL_PLATFORM_WIDTH.",
   annotations: DESTRUCTIVE,
   input: z.object({ file: z.string(), scene_id: sceneId, image_size_px: z.number().int().default(1024), view_type: z.enum(["ZOOM_ON_MODELS", "FULL_BUILD_VOLUME", "FULL_PLATFORM_WIDTH"]).default("ZOOM_ON_MODELS"), yaw: z.number().optional(), pitch: z.number().optional() }),
-  async handler(app, { file, scene_id, ...rest }, ctx) {
-    const local = outputPath(file, app.config, IMAGE);
-    const target = await app.backend.outputPath(local);
-    await app.client.postAsync(`/scene/${scene_id}/save-screenshot/`, body({ file: target, ...rest }), progressFor(ctx, "rendering"));
-    await app.backend.collectOutput(local);
-    return { status: "saved", file: local };
-  },
+  handler: (app, { file, scene_id, ...rest }, ctx) =>
+    saveFile(app, file, IMAGE, (target) => app.client.postAsync(`/scene/${scene_id}/save-screenshot/`, body({ file: target, ...rest }), progressFor(ctx, "rendering"))),
 });
 
 tool({
@@ -688,13 +686,7 @@ tool({
   description: "Export the scene's print settings to a .fps file for reuse with create_scene.",
   annotations: DESTRUCTIVE,
   input: z.object({ file: z.string(), scene_id: sceneId }),
-  async handler(app, { file, scene_id }) {
-    const local = outputPath(file, app.config, FPS);
-    const target = await app.backend.outputPath(local);
-    await app.client.post(`/scene/${scene_id}/save-fps-file/`, { file: target });
-    await app.backend.collectOutput(local);
-    return { status: "saved", file: local };
-  },
+  handler: (app, { file, scene_id }) => saveFile(app, file, FPS, (target) => app.client.post(`/scene/${scene_id}/save-fps-file/`, { file: target })),
 });
 
 // ---------------------------------------------------------------------------
@@ -754,11 +746,7 @@ tool({
     const all = withUnlistedPrinterTypes(data);
     if (!machine_type) return { ...data, printer_types: all };
     const wanted = machine_type.toUpperCase();
-    const printers = all.filter((p) => {
-      const ids = Array.isArray(p["supported_machine_type_ids"]) ? p["supported_machine_type_ids"] : [];
-      return ids.map((x) => String(x).toUpperCase()).includes(wanted);
-    });
-    return { printer_types: printers };
+    return { printer_types: all.filter((p) => machineTypeIds(p).includes(wanted)) };
   },
 });
 

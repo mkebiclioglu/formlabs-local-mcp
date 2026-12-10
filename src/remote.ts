@@ -19,11 +19,11 @@ import { spawn, execFile, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { statSync } from "node:fs";
 import path from "node:path";
+import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 import { type Backend, namesInServerDir, waitUntilReachable } from "./backend.js";
-import { TOOL_CWD, validateRemoteHost, type Config, type RemoteConfig } from "./config.js";
+import { DEFAULT_PORT, TOOL_CWD, validateRemoteHost, type Config, type RemoteConfig } from "./config.js";
 import { READY_TOKEN } from "./preform.js";
-import { createInterface } from "node:readline";
 
 const run = promisify(execFile);
 
@@ -79,6 +79,8 @@ export interface RemoteOptions {
 export class RemoteBackend implements Backend {
   readonly mode = "remote" as const;
   private readonly remote: RemoteConfig;
+  /** Checked once here, so every ssh and scp call below can place it after `--` as it is. */
+  private readonly host: string;
   private session: ChildProcess | undefined;
   private stagingDir: string | undefined;
   private readonly staged = new Map<string, { remote: string; mtimeMs: number }>();
@@ -90,17 +92,14 @@ export class RemoteBackend implements Backend {
   constructor(private readonly cfg: Config, private readonly opts: RemoteOptions) {
     if (!cfg.remote) throw new Error("RemoteBackend requires cfg.remote");
     this.remote = cfg.remote;
+    this.host = validateRemoteHost(cfg.remote.host);
     this.log = opts.log ?? ((l) => console.error(l));
     this.env = opts.env ?? process.env;
   }
 
-  private sshBase(): string[] {
-    return [`-p${this.remote.port}`, "-oBatchMode=yes", "-oServerAliveInterval=15"];
-  }
-
   async ensureRunning(): Promise<void> {
     if (this.session && this.session.exitCode === null) return;
-    const remotePort = this.remote.remotePort ?? 44388;
+    const remotePort = this.remote.remotePort ?? DEFAULT_PORT;
     const spec: TunnelSpec = { localPort: this.opts.localPort, remotePort };
     if (this.remote.spawn) spec.command = remoteStartSnippet(remotePort, this.remote.serverPath, this.cfg.telemetry);
     const args = sshArgs(this.remote, spec);
@@ -140,7 +139,7 @@ export class RemoteBackend implements Backend {
   }
 
   private async ssh(command: string): Promise<string> {
-    const { stdout } = await run("ssh", [...this.sshBase(), "--", validateRemoteHost(this.remote.host), command], { env: this.env, ...TOOL_CWD });
+    const { stdout } = await run("ssh", [`-p${this.remote.port}`, "-oBatchMode=yes", "-oServerAliveInterval=15", "--", this.host, command], { env: this.env, ...TOOL_CWD });
     return stdout;
   }
 
@@ -173,7 +172,7 @@ export class RemoteBackend implements Backend {
     if (cached && cached.mtimeMs === mtimeMs) return cached.remote;
     await this.ensureStaging();
     const remote = this.remoteFor(localPath);
-    await this.scp(localPath, `${validateRemoteHost(this.remote.host)}:${remote}`);
+    await this.scp(localPath, `${this.host}:${remote}`);
     this.staged.set(localPath, { remote, mtimeMs });
     return remote;
   }
@@ -188,7 +187,7 @@ export class RemoteBackend implements Backend {
   }
 
   async collectOutput(localPath: string): Promise<void> {
-    await this.scp(`${validateRemoteHost(this.remote.host)}:${this.remoteFor(localPath)}`, localPath);
+    await this.scp(`${this.host}:${this.remoteFor(localPath)}`, localPath);
   }
 
   async outputDir(): Promise<string> {
@@ -199,11 +198,10 @@ export class RemoteBackend implements Backend {
   }
 
   async collectOutputDir(localDir: string, serverDir: string, serverFiles: string[]): Promise<string[]> {
-    const host = validateRemoteHost(this.remote.host);
     const out: string[] = [];
     for (const name of namesInServerDir(serverDir, serverFiles)) {
       const local = path.join(localDir, name);
-      await this.scp(`${host}:${serverDir}/${name}`, local);
+      await this.scp(`${this.host}:${serverDir}/${name}`, local);
       out.push(local);
     }
     return out;

@@ -35,15 +35,15 @@ export const UNLISTED_PRINTER_TYPES: Json[] = [
   },
 ];
 
+/** A printer family's machine type codes, upper-cased for comparison. */
+export function machineTypeIds(printerType: Json): string[] {
+  const ids = printerType["supported_machine_type_ids"];
+  return Array.isArray(ids) ? ids.map((id) => String(id).toUpperCase()) : [];
+}
+
 /** The server's printer_types plus any unlisted family whose machine types it does not mention. */
 export function withUnlistedPrinterTypes(data: Json): Json[] {
   const listed = Array.isArray(data["printer_types"]) ? data["printer_types"].filter(isRecord) : [];
-  const known = new Set(
-    listed.flatMap((p) => (Array.isArray(p["supported_machine_type_ids"]) ? p["supported_machine_type_ids"] : [])).map((x) => String(x).toUpperCase()),
-  );
-  const extra = UNLISTED_PRINTER_TYPES.filter((p) => {
-    const ids = Array.isArray(p["supported_machine_type_ids"]) ? p["supported_machine_type_ids"] : [];
-    return !ids.some((id) => known.has(String(id).toUpperCase()));
-  });
-  return [...listed, ...extra];
+  const known = new Set(listed.flatMap(machineTypeIds));
+  return [...listed, ...UNLISTED_PRINTER_TYPES.filter((p) => !machineTypeIds(p).some((id) => known.has(id)))];
 }

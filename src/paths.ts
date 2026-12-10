@@ -14,9 +14,10 @@
  * 4. The extension must match what the tool is for (models in, .form out).
  */
 
-import { existsSync, realpathSync, statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import path from "node:path";
 import { expandHome, type Config } from "./config.js";
+import { isUnder, realpathOrSelf } from "./pathmap.js";
 
 export const MODEL = [".stl", ".obj", ".3mf", ".step", ".stp", ".form"];
 export const FORM = [".form"];
@@ -26,25 +27,12 @@ export const IMAGE = [".png", ".webp"];
 
 export class PathNotAllowed extends Error {}
 
-function realpathOrSelf(p: string): string {
-  try {
-    return realpathSync.native(p);
-  } catch {
-    return p;
-  }
-}
-
 /** Resolve as much of `p` as exists, so a not-yet-created output file still gets symlink-checked. */
 function resolveDeep(p: string): string {
   const parent = path.dirname(p);
   if (existsSync(p)) return realpathOrSelf(p);
   if (parent === p) return p;
   return path.join(resolveDeep(parent), path.basename(p));
-}
-
-function isUnder(target: string, root: string): boolean {
-  const rel = path.relative(root, target);
-  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
 }
 
 /**

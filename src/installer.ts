@@ -20,6 +20,8 @@ import { checkZipEntries, extractZipNode, listZipEntries } from "./zip.js";
 
 const exec = promisify(execFile);
 const run = (file: string, args: string[]) => exec(file, args, TOOL_CWD);
+/** A path as a PowerShell single-quoted literal. */
+const psQuote = (s: string) => `'${s.replace(/'/g, "''")}'`;
 
 export const FORMLABS_TEAM_ID = "KVPE3R79SR"; // Developer ID Application: Formlabs Inc.
 export const FORMLABS_BUNDLE_ID = "com.formlabs.PreFormServer";
@@ -102,7 +104,7 @@ export function validateDownloadUrl(raw: string): URL {
   return url;
 }
 
-function compareVersions(a: string, b: string): number {
+export function compareVersions(a: string, b: string): number {
   const pa = a.split(".").map(Number);
   const pb = b.split(".").map(Number);
   for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
@@ -220,26 +222,26 @@ async function download(url: string, dest: string, log: (l: string) => void, pro
   if (declared > 0 && received !== declared) throw new Error(`Download truncated: got ${received} of ${declared} bytes`);
 }
 
+/** Extract with the platform's own tool. False when none of them worked, so the caller can fall back to extractZipNode. */
 async function extractSystem(zipPath: string, dest: string, platform: Platform): Promise<boolean> {
-  try {
-    if (platform === "darwin") {
-      await run("ditto", ["-x", "-k", zipPath, dest]); // Apple's own tool: keeps symlinks, xattrs, signatures intact
-      return true;
-    }
-    if (platform === "win32") {
-      await run("tar", ["-xf", zipPath, "-C", dest]); // bsdtar ships with Windows 10+
-      return true;
-    }
+  const attempts: [string, string[]][] =
+    platform === "darwin"
+      ? [["ditto", ["-x", "-k", zipPath, dest]]] // Apple's own tool: keeps symlinks, xattrs, signatures intact
+      : platform === "win32"
+        ? [["tar", ["-xf", zipPath, "-C", dest]]] // bsdtar ships with Windows 10+
+        : [
+            ["bsdtar", ["-xf", zipPath, "-C", dest]],
+            ["unzip", ["-q", zipPath, "-d", dest]],
+          ];
+  for (const [tool, args] of attempts) {
     try {
-      await run("bsdtar", ["-xf", zipPath, "-C", dest]);
+      await run(tool, args);
       return true;
     } catch {
-      await run("unzip", ["-q", zipPath, "-d", dest]);
-      return true;
+      /* try the next one */
     }
-  } catch {
-    return false;
   }
+  return false;
 }
 
 function findBundle(root: string, platform: Platform, depth = 0): string | undefined {
@@ -276,7 +278,7 @@ export async function verifyWindows(exeDir: string): Promise<void> {
   const exe = path.join(exeDir, "PreFormServer.exe");
   const script =
     "Import-Module Microsoft.PowerShell.Security -ErrorAction Stop; " +
-    `$s = Get-AuthenticodeSignature -LiteralPath '${exe.replace(/'/g, "''")}'; ` +
+    `$s = Get-AuthenticodeSignature -LiteralPath ${psQuote(exe)}; ` +
     "if (-not $s) { throw 'Get-AuthenticodeSignature returned nothing' }; " +
     "[pscustomobject]@{ Status = [string]$s.Status; Subject = [string]$s.SignerCertificate.Subject } | ConvertTo-Json -Compress";
   let stdout = "";
@@ -347,17 +349,17 @@ export async function verifyLinux(exeDir: string, cfg: Config, osslsigncode: Oss
   );
 }
 
-function defaultVerify(platform: Platform): (bundle: string, cfg: Config) => Promise<void> {
-  if (platform === "darwin") return (b) => verifyMac(b);
-  if (platform === "win32") return (b) => verifyWindows(b);
-  return (b, cfg) => verifyLinux(b, cfg);
+function defaultVerify(bundle: string, cfg: Config): Promise<void> {
+  if (cfg.platform === "darwin") return verifyMac(bundle);
+  if (cfg.platform === "win32") return verifyWindows(bundle);
+  return verifyLinux(bundle, cfg);
 }
 
 export async function installPreformServer(cfg: Config, opts: InstallOptions = {}): Promise<InstallResult> {
   const log = opts.log ?? ((l) => console.error(`[install] ${l}`));
   const progress = opts.progress ?? (async () => {});
-  const installDir = managedInstallDir(cfg.platform, cfg.home, cfg.env);
-  const executable = managedExecutable(cfg.platform, cfg.home, cfg.env);
+  const installDir = managedInstallDir(cfg);
+  const executable = managedExecutable(cfg);
 
   await progress(0.02, "checking Formlabs downloads");
   const releases = await fetchReleases(opts.downloadsPageUrl);
@@ -370,9 +372,8 @@ export async function installPreformServer(cfg: Config, opts: InstallOptions = {
 
   validateDownloadUrl(url);
   const fetchUrl = opts.rewriteUrl ? opts.rewriteUrl(url) : url;
-  mkdirSync(installDir, { recursive: true });
   const staging = path.join(installDir, `.staging-${process.pid}-${Date.now()}`);
-  mkdirSync(staging, { recursive: true });
+  mkdirSync(staging, { recursive: true }); // creates installDir too
   try {
     const zipPath = path.join(staging, "PreFormServer.zip");
     log(`downloading PreFormServer ${release.version} from ${url}`);
@@ -385,15 +386,13 @@ export async function installPreformServer(cfg: Config, opts: InstallOptions = {
     await progress(0.8, "extracting");
     const extractDir = path.join(staging, "extract");
     mkdirSync(extractDir);
-    const mode = opts.extract ?? "system";
-    const extracted = mode === "system" ? await extractSystem(zipPath, extractDir, cfg.platform) : false;
-    if (!extracted) extractZipNode(zipPath, extractDir, entries);
+    if (opts.extract === "node" || !(await extractSystem(zipPath, extractDir, cfg.platform))) extractZipNode(zipPath, extractDir, entries);
 
     const bundle = findBundle(extractDir, cfg.platform);
     if (!bundle) throw new Error("Archive did not contain PreFormServer");
 
     await progress(0.9, "verifying signature");
-    await (opts.verify ?? defaultVerify(cfg.platform))(bundle, cfg);
+    await (opts.verify ?? defaultVerify)(bundle, cfg);
 
     const finalBundle = cfg.platform === "darwin" ? path.join(installDir, "PreFormServer.app") : path.join(installDir, "PreFormServer");
     rmSync(finalBundle, { recursive: true, force: true });
@@ -412,27 +411,18 @@ export async function installPreformServer(cfg: Config, opts: InstallOptions = {
 /** Best-effort version of an installed PreFormServer (managed metadata, then the app bundle). */
 export async function installedVersion(executable: string | undefined, cfg: Config): Promise<string | undefined> {
   if (!executable || !existsSync(executable)) return undefined;
-  const managed = managedExecutable(cfg.platform, cfg.home, cfg.env);
-  if (executable === managed) {
-    const meta = readInstallMeta(managedInstallDir(cfg.platform, cfg.home, cfg.env));
+  if (executable === managedExecutable(cfg)) {
+    const meta = readInstallMeta(managedInstallDir(cfg));
     if (meta?.version) return meta.version;
   }
-  if (cfg.platform === "darwin") {
-    const plist = path.join(path.dirname(path.dirname(executable)), "Info.plist");
-    try {
-      const { stdout } = await run("plutil", ["-extract", "CFBundleShortVersionString", "raw", "-o", "-", plist]);
-      return stdout.trim() || undefined;
-    } catch {
-      return undefined;
-    }
+  if (cfg.platform !== "darwin" && cfg.platform !== "win32") return undefined;
+  try {
+    const { stdout } =
+      cfg.platform === "darwin"
+        ? await run("plutil", ["-extract", "CFBundleShortVersionString", "raw", "-o", "-", path.join(path.dirname(path.dirname(executable)), "Info.plist")])
+        : await run("powershell", ["-NoProfile", "-NonInteractive", "-Command", `(Get-Item -LiteralPath ${psQuote(executable)}).VersionInfo.ProductVersion`]);
+    return stdout.trim() || undefined;
+  } catch {
+    return undefined;
   }
-  if (cfg.platform === "win32") {
-    try {
-      const { stdout } = await run("powershell", ["-NoProfile", "-NonInteractive", "-Command", `(Get-Item -LiteralPath '${executable.replace(/'/g, "''")}').VersionInfo.ProductVersion`]);
-      return stdout.trim() || undefined;
-    } catch {
-      return undefined;
-    }
-  }
-  return undefined;
 }

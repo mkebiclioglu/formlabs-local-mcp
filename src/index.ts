@@ -54,7 +54,7 @@ async function doctor(): Promise<number> {
   const cfg = loadConfig();
   const exe = cfg.preformServerPath;
   const installed = !!exe && existsSync(exe);
-  const version = installed ? await installedVersion(exe, cfg) : undefined;
+  const version = await installedVersion(exe, cfg);
   console.log(`formlabs-local-mcp ${VERSION} on ${cfg.platform}`);
   console.log(`PreFormServer: ${installed ? `installed at ${exe} (version ${version ?? "unknown"})` : "NOT INSTALLED"}`);
   console.log(`Mode: ${cfg.remote ? `remote via ssh ${cfg.remote.host}` : cfg.spawn ? "local, started on demand" : `connect to ${cfg.baseUrl}`}`);

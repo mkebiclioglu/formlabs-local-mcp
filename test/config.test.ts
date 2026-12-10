@@ -90,13 +90,13 @@ describe("path style and map", () => {
 describe("candidatePaths / managedInstallDir", () => {
   it("lists the managed dir first on every platform", () => {
     const home = "/Users/x";
-    const mac = candidatePaths("darwin", home, {});
-    expect(mac[0]).toBe(path.posix.join(managedInstallDir("darwin", home, {}), "PreFormServer.app/Contents/MacOS/PreFormServer"));
+    const mac = candidatePaths({ platform: "darwin", home, env: {} });
+    expect(mac[0]).toBe(path.posix.join(managedInstallDir({ platform: "darwin", home, env: {} }), "PreFormServer.app/Contents/MacOS/PreFormServer"));
     expect(mac).toContain("/Applications/PreFormServer.app/Contents/MacOS/PreFormServer");
-    const win = candidatePaths("win32", "C:\\Users\\x", { LOCALAPPDATA: "C:\\Users\\x\\AppData\\Local", ProgramFiles: "C:\\Program Files" });
+    const win = candidatePaths({ platform: "win32", home: "C:\\Users\\x", env: { LOCALAPPDATA: "C:\\Users\\x\\AppData\\Local", ProgramFiles: "C:\\Program Files" } });
     expect(win[0]).toMatch(/PreFormServer\.exe$/);
     expect(win.some((p) => p.includes("Program Files"))).toBe(true);
-    const linux = candidatePaths("linux", "/home/x", {});
+    const linux = candidatePaths({ platform: "linux", home: "/home/x", env: {} });
     expect(linux[0]).toMatch(/PreFormServer\.exe$/); // Wine
   });
 });
