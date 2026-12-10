@@ -95,6 +95,21 @@ function envNum(env: Env, name: string, fallback: number): number {
   return n;
 }
 
+/**
+ * False when the user told this server not to start PreFormServer itself: PREFORM_SPAWN off,
+ * PREFORM_SERVER_URL set, or remote mode.
+ */
+export function spawnAllowed(cfg: Pick<Config, "env" | "remote">): boolean {
+  return envBool(cfg.env, "PREFORM_SPAWN", true) && !cfg.env["PREFORM_SERVER_URL"] && !cfg.remote;
+}
+
+/** Point a running config at a fresh managed install, the way a restart would. An explicit PREFORM_SERVER_PATH stays in charge. */
+export function adoptInstall(cfg: Config, executable: string): void {
+  if (cfg.env["PREFORM_SERVER_PATH"]) return;
+  cfg.preformServerPath = executable;
+  cfg.spawn = spawnAllowed(cfg);
+}
+
 export function expandHome(p: string, home: string): string {
   if (p === "~") return home;
   if (p.startsWith("~/") || p.startsWith("~\\")) return path.join(home, p.slice(2));
@@ -220,7 +235,7 @@ export function loadConfig(opts: LoadOptions = {}): Config {
 
   const explicitPath = env["PREFORM_SERVER_PATH"];
   const preformServerPath = explicitPath ? expandHome(explicitPath, home) : findServer({ platform, home, env });
-  const spawn = envBool(env, "PREFORM_SPAWN", true) && preformServerPath !== undefined && !explicitUrl && !remote;
+  const spawn = preformServerPath !== undefined && spawnAllowed({ env, remote });
 
   const launcherRaw = env["PREFORM_LAUNCHER"];
   let launcher: string[] = [];

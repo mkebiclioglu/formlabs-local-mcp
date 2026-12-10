@@ -14,7 +14,7 @@
  * 4. The extension must match what the tool is for (models in, .form out).
  */
 
-import { existsSync, statSync } from "node:fs";
+import { existsSync, lstatSync, statSync } from "node:fs";
 import path from "node:path";
 import { expandHome, type Config } from "./config.js";
 import { isUnder, realpathOrSelf } from "./pathmap.js";
@@ -27,10 +27,17 @@ export const IMAGE = [".png", ".webp"];
 
 export class PathNotAllowed extends Error {}
 
-/** Resolve as much of `p` as exists, so a not-yet-created output file still gets symlink-checked. */
+/**
+ * Resolve as much of `p` as exists, so a not-yet-created output file still gets symlink-checked.
+ * A link whose target is missing counts as not existing, yet a write to it lands on the target,
+ * wherever that is: such links are refused.
+ */
 function resolveDeep(p: string): string {
   const parent = path.dirname(p);
   if (existsSync(p)) return realpathOrSelf(p);
+  if (lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    throw new PathNotAllowed(`${JSON.stringify(p)} is a symbolic link to something that does not exist.`);
+  }
   if (parent === p) return p;
   return path.join(resolveDeep(parent), path.basename(p));
 }

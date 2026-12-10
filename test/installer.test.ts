@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
 import { join } from "node:path";
-import { chooseRelease, installPreformServer, parseDownloadsPage, validateDownloadUrl } from "../src/installer.js";
+import { chooseRelease, download, installPreformServer, parseDownloadsPage, validateDownloadUrl } from "../src/installer.js";
 import { fakePreform, makeConfig, makeZip, tmp } from "./helpers.js";
 
 const fixture = readFileSync(new URL("./fixtures/downloads.html", import.meta.url), "utf8");
@@ -99,7 +99,9 @@ describe("installPreformServer", () => {
       const home = tmp();
       const cfg = makeConfig({ home, platform: "darwin" });
       const verified: string[] = [];
+      const replaced: boolean[] = [];
       const result = await installPreformServer(cfg, {
+        beforeReplace: async () => { replaced.push(existsSync(join(home, "Library", "Application Support", "formlabs-local-mcp", "PreFormServer.app"))); },
         downloadsPageUrl: `${f.url}/page`,
         arch: "x64",
         // Test hook: rewrite the validated formlabs URL to the fake server while keeping validation on the original.
@@ -112,6 +114,7 @@ describe("installPreformServer", () => {
       expect(result.apiVersion).toBe("0.9.30");
       expect(existsSync(result.executable)).toBe(true);
       expect(verified).toHaveLength(1);
+      expect(replaced).toEqual([false]); // called once, while the previous install was still untouched
       expect(result.executable.startsWith(home)).toBe(true);
       const meta = JSON.parse(readFileSync(join(result.installDir, "install.json"), "utf8"));
       expect(meta.version).toBe("3.63.0");
@@ -173,9 +176,31 @@ describe("installPreformServer", () => {
     writeFileSync(join(dir, "install.json"), JSON.stringify({ version: "3.63.0" }));
     const f = await fakePreform({ "GET /page": (_r, _b, res) => { res.writeHead(200); res.end(fixture); } });
     try {
-      const r = await installPreformServer(cfg, { downloadsPageUrl: `${f.url}/page`, verify: async () => {}, extract: "node", log: () => {} });
+      let stopped = false;
+      const r = await installPreformServer(cfg, { downloadsPageUrl: `${f.url}/page`, verify: async () => {}, extract: "node", log: () => {}, beforeReplace: async () => { stopped = true; } });
       expect(r.status).toBe("up_to_date");
+      expect(stopped).toBe(false); // nothing is replaced, so a running server is left alone
       expect(f.calls.some((c) => c.path.endsWith(".zip"))).toBe(false);
+    } finally {
+      f.server.close();
+    }
+  });
+});
+
+describe("download", () => {
+  it("fails cleanly when the file cannot be written", async () => {
+    const big = Buffer.alloc(2 * 1024 * 1024, 1);
+    const f = await fakePreform({
+      "GET /small.zip": (_r, _b, res) => { res.writeHead(200, { "content-length": "3" }); res.end("abc"); },
+      "GET /big.zip": (_r, _b, res) => { res.writeHead(200, { "content-length": String(big.length) }); res.end(big); },
+    });
+    try {
+      const missing = join(tmp(), "no-such-dir", "PreFormServer.zip");
+      await expect(download(`${f.url}/small.zip`, missing, () => {})).rejects.toThrow(/ENOENT/);
+      await expect(download(`${f.url}/big.zip`, missing, () => {})).rejects.toThrow(/ENOENT/);
+      const ok = join(tmp(), "PreFormServer.zip");
+      await download(`${f.url}/big.zip`, ok, () => {});
+      expect(readFileSync(ok).equals(big)).toBe(true);
     } finally {
       f.server.close();
     }

@@ -95,6 +95,13 @@ async function main(stlArg?: string): Promise<number> {
     const spareScene = await call<{ models?: unknown[] }>("get_scene", { scene_id: spare.id });
     check("send_models_to_scene", moved.modified_model_ids?.length === 1 && spareScene.models?.length === 1, JSON.stringify(moved));
 
+    // Form 4 / Black V5 has no print setting named DEFAULT at 0.05 mm, so the server has to be left to pick one.
+    type Settings = { id?: string; scene_settings?: { layer_thickness_mm?: number | string; print_setting?: string } };
+    const fine = await call<Settings>("create_scene", { machine_type: "FORM-4-0", material_code: "FLGPBK05", layer_thickness_mm: 0.05 });
+    check("create_scene (0.05 mm, server's print setting)", !!fine.id, JSON.stringify(fine.scene_settings));
+    const coarse = await call<Settings>("update_scene", { scene_id: fine.id, layer_thickness_mm: 0.1 });
+    check("update_scene (layer thickness only)", Number(coarse.scene_settings?.layer_thickness_mm) === 0.1, JSON.stringify(coarse.scene_settings));
+
     // Fuse X1: PreFormServer 3.63 accepts FUSX-1-0 with its one shipped setting even though
     // /list-materials/ omits the family (src/printers.ts fills the gap). It refuses auto_pack
     // and auto_layout for this machine type, so the model stays where import put it.

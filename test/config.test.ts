@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path, { join } from "node:path";
-import { candidatePaths, isLoopback, loadConfig, managedInstallDir, validateRemoteHost } from "../src/config.js";
+import { adoptInstall, candidatePaths, isLoopback, loadConfig, managedInstallDir, validateRemoteHost } from "../src/config.js";
 import { tmp } from "./helpers.js";
 
 describe("loadConfig", () => {
@@ -111,6 +111,33 @@ describe("isLoopback", () => {
     ["http://preform.example.com", false],
   ])("%s -> %s", (url, expected) => {
     expect(isLoopback(url)).toBe(expected);
+  });
+});
+
+describe("adoptInstall", () => {
+  const load = (env: Record<string, string>, found?: string) => loadConfig({ env, home: "/h", platform: "darwin", findServer: () => found });
+  it("starts using a fresh install when none was found at startup", () => {
+    const cfg = load({});
+    expect(cfg.spawn).toBe(false);
+    adoptInstall(cfg, "/managed/PreFormServer");
+    expect(cfg).toMatchObject({ preformServerPath: "/managed/PreFormServer", spawn: true });
+  });
+  it("switches from an older copy found elsewhere, as a restart would", () => {
+    const cfg = load({}, "/Applications/PreFormServer.app/Contents/MacOS/PreFormServer");
+    adoptInstall(cfg, "/managed/PreFormServer");
+    expect(cfg).toMatchObject({ preformServerPath: "/managed/PreFormServer", spawn: true });
+  });
+  it("never turns spawning on against PREFORM_SPAWN, PREFORM_SERVER_URL or remote mode", () => {
+    for (const env of [{ PREFORM_SPAWN: "0" }, { PREFORM_SPAWN: "false" }, { PREFORM_SERVER_URL: "http://127.0.0.1:44388" }, { PREFORM_REMOTE_HOST: "me@mini" }]) {
+      const cfg = load(env);
+      adoptInstall(cfg, "/managed/PreFormServer");
+      expect(cfg.spawn, JSON.stringify(env)).toBe(false);
+    }
+  });
+  it("leaves an explicit PREFORM_SERVER_PATH in charge", () => {
+    const cfg = load({ PREFORM_SERVER_PATH: "/x/y" });
+    adoptInstall(cfg, "/managed/PreFormServer");
+    expect(cfg).toMatchObject({ preformServerPath: "/x/y", spawn: true });
   });
 });
 
