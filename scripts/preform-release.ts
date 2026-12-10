@@ -9,20 +9,13 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { DOWNLOAD_PAGE } from "../src/config.js";
-import { parseDownloadsPage } from "../src/installer.js";
+import { compareVersions as cmp, parseDownloadsPage } from "../src/installer.js";
 
 const [tracked, outdir] = process.argv.slice(2);
 if (!tracked || !/^\d+\.\d+\.\d+$/.test(tracked) || !outdir) {
   console.error("usage: preform-release.ts <tracked version> <outdir>");
   process.exit(2);
 }
-
-const cmp = (a: string, b: string): number => {
-  const x = a.split(".").map(Number);
-  const y = b.split(".").map(Number);
-  for (let i = 0; i < 3; i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) - (y[i] ?? 0);
-  return 0;
-};
 
 const resp = await fetch(DOWNLOAD_PAGE, { headers: { "user-agent": "formlabs-local-mcp-update-check" }, signal: AbortSignal.timeout(30_000) });
 if (!resp.ok) throw new Error(`Could not read ${DOWNLOAD_PAGE}: HTTP ${resp.status}`);

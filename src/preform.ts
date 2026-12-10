@@ -11,7 +11,7 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { type Backend, isReachable, namesInServerDir, waitUntilReachable } from "./backend.js";
-import { DOWNLOAD_PAGE, type Config } from "./config.js";
+import { DOWNLOAD_PAGE, usesWine, type Config } from "./config.js";
 import { toServerPath } from "./pathmap.js";
 
 export const READY_TOKEN = "READY FOR INPUT";
@@ -60,7 +60,7 @@ export class LocalBackend implements Backend {
     const cfg = this.cfg;
     const env: NodeJS.ProcessEnv = { ...process.env };
     if (!cfg.telemetry) env["DISABLE_PREFORMSERVER_TELEMETRY"] = "1";
-    if (cfg.launcher.some((w) => /(^|[\\/])wine(64)?$/.test(w))) {
+    if (usesWine(cfg.launcher)) {
       // Same headless defaults as preform-linux: quiet Wine, no Mono/Gecko prompts, Qt on the bundled software renderer.
       env["WINEDEBUG"] ??= "-all";
       env["WINEDLLOVERRIDES"] ??= "mscoree=d;mshtml=d";
@@ -119,19 +119,21 @@ export class LocalBackend implements Backend {
     }
   }
 
-  stageInput(localPath: string): Promise<string> {
-    return Promise.resolve(toServerPath(localPath, this.cfg.pathStyle, this.cfg.pathMap));
+  // PreFormServer shares this machine's files, so nothing is copied: paths are only rewritten for it.
+  private serverPath(localPath: string): string {
+    return toServerPath(localPath, this.cfg.pathStyle, this.cfg.pathMap);
   }
-  outputPath(localPath: string): Promise<string> {
-    return Promise.resolve(toServerPath(localPath, this.cfg.pathStyle, this.cfg.pathMap));
+  async stageInput(localPath: string): Promise<string> {
+    return this.serverPath(localPath);
   }
-  collectOutput(): Promise<void> {
-    return Promise.resolve();
+  async outputPath(localPath: string): Promise<string> {
+    return this.serverPath(localPath);
   }
-  outputDir(localDir: string): Promise<string> {
-    return Promise.resolve(toServerPath(localDir, this.cfg.pathStyle, this.cfg.pathMap));
+  async outputDir(localDir: string): Promise<string> {
+    return this.serverPath(localDir);
   }
-  collectOutputDir(localDir: string, serverDir: string, serverFiles: string[]): Promise<string[]> {
-    return Promise.resolve(namesInServerDir(serverDir, serverFiles).map((name) => path.join(localDir, name)));
+  async collectOutput(): Promise<void> {}
+  async collectOutputDir(localDir: string, serverDir: string, serverFiles: string[]): Promise<string[]> {
+    return namesInServerDir(serverDir, serverFiles).map((name) => path.join(localDir, name));
   }
 }

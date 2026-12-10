@@ -28,7 +28,7 @@ export interface PathMapping {
   remote: string;
 }
 
-function realpathOrSelf(p: string): string {
+export function realpathOrSelf(p: string): string {
   try {
     return realpathSync.native(p);
   } catch {
@@ -55,7 +55,7 @@ export function parsePathMap(raw: string | undefined, home: string): PathMapping
     .sort((a, b) => b.local.length - a.local.length);
 }
 
-function isUnder(target: string, root: string): boolean {
+export function isUnder(target: string, root: string): boolean {
   const rel = path.relative(root, target);
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
 }

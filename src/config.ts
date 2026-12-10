@@ -13,6 +13,9 @@ import path from "node:path";
 import { parsePathMap, type PathMapping, type PathStyle } from "./pathmap.js";
 
 export type Platform = "darwin" | "win32" | "linux";
+export type Env = Record<string, string | undefined>;
+/** What decides where PreFormServer lives on a machine; any Config will do. */
+export type Host = { platform: Platform; home: string; env: Env };
 
 export const DEFAULT_PORT = 44388;
 export const DOWNLOAD_PAGE = "https://formlabs.com/support/Formlabs-API-downloads-and-release-notes";
@@ -39,7 +42,7 @@ export interface RemoteConfig {
 export interface Config {
   platform: Platform;
   home: string;
-  env: Record<string, string | undefined>;
+  env: Env;
   baseUrl: string;
   preformServerPath: string | undefined;
   preformServerPort: number;
@@ -72,19 +75,19 @@ export interface Config {
 }
 
 export interface LoadOptions {
-  env?: Record<string, string | undefined>;
+  env?: Env;
   home?: string;
   platform?: Platform;
-  findServer?: (platform: Platform, home: string, env: Record<string, string | undefined>) => string | undefined;
+  findServer?: (host: Host) => string | undefined;
 }
 
-function envBool(env: Record<string, string | undefined>, name: string, fallback: boolean): boolean {
+function envBool(env: Env, name: string, fallback: boolean): boolean {
   const raw = env[name];
   if (raw === undefined || raw === "") return fallback;
   return !["0", "false", "no", "off"].includes(raw.trim().toLowerCase());
 }
 
-function envNum(env: Record<string, string | undefined>, name: string, fallback: number): number {
+function envNum(env: Env, name: string, fallback: number): number {
   const raw = env[name];
   if (raw === undefined || raw === "") return fallback;
   const n = Number(raw);
@@ -99,7 +102,7 @@ export function expandHome(p: string, home: string): string {
 }
 
 /** Where we install PreFormServer ourselves. User-owned, no admin needed. */
-export function managedInstallDir(platform: Platform, home: string, env: Record<string, string | undefined>): string {
+export function managedInstallDir({ platform, home, env }: Host): string {
   switch (platform) {
     case "darwin":
       return path.posix.join(home, "Library", "Application Support", "formlabs-local-mcp");
@@ -115,16 +118,18 @@ export function managedInstallDir(platform: Platform, home: string, env: Record<
 }
 
 /** Executable path relative to the managed install dir, per platform. */
-export function managedExecutable(platform: Platform, home: string, env: Record<string, string | undefined>): string {
-  const dir = managedInstallDir(platform, home, env);
+export function managedExecutable(host: Host): string {
+  const { platform } = host;
+  const dir = managedInstallDir(host);
   if (platform === "darwin") return path.posix.join(dir, "PreFormServer.app", "Contents", "MacOS", "PreFormServer");
   if (platform === "win32") return path.win32.join(dir, "PreFormServer", "PreFormServer.exe");
   return path.posix.join(dir, "PreFormServer", "PreFormServer.exe"); // run under Wine
 }
 
 /** Where PreFormServer may be, most specific first. */
-export function candidatePaths(platform: Platform, home: string, env: Record<string, string | undefined>): string[] {
-  const managed = managedExecutable(platform, home, env);
+export function candidatePaths(host: Host): string[] {
+  const { platform, home, env } = host;
+  const managed = managedExecutable(host);
   if (platform === "darwin") {
     const p = path.posix;
     return [
@@ -151,8 +156,8 @@ export function candidatePaths(platform: Platform, home: string, env: Record<str
   return [managed, "/opt/PreFormServer/PreFormServer.exe", p.join(home, "PreFormServer", "PreFormServer.exe")];
 }
 
-export function findPreformServer(platform: Platform, home: string, env: Record<string, string | undefined>): string | undefined {
-  for (const c of candidatePaths(platform, home, env)) {
+export function findPreformServer(host: Host): string | undefined {
+  for (const c of candidatePaths(host)) {
     try {
       if (existsSync(c) && statSync(c).isFile()) return c;
     } catch {
@@ -172,6 +177,11 @@ export function isLoopback(url: string): boolean {
   if (host.startsWith("[") && host.endsWith("]")) host = host.slice(1, -1);
   if (host === "" || host === "localhost" || host === "::1") return true;
   return /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
+}
+
+/** True when the launcher command runs PreFormServer through Wine (`wine`, `/opt/wine/bin/wine64`, `xvfb-run -a wine`). */
+export function usesWine(launcher: string[]): boolean {
+  return launcher.some((w) => /(^|[\\/])wine(64)?(\.exe)?$/i.test(w));
 }
 
 /**
@@ -209,7 +219,7 @@ export function loadConfig(opts: LoadOptions = {}): Config {
   const baseUrl = (explicitUrl || `http://127.0.0.1:${port}`).replace(/\/+$/, "");
 
   const explicitPath = env["PREFORM_SERVER_PATH"];
-  const preformServerPath = explicitPath ? expandHome(explicitPath, home) : findServer(platform, home, env);
+  const preformServerPath = explicitPath ? expandHome(explicitPath, home) : findServer({ platform, home, env });
   const spawn = envBool(env, "PREFORM_SPAWN", true) && preformServerPath !== undefined && !explicitUrl && !remote;
 
   const launcherRaw = env["PREFORM_LAUNCHER"];
@@ -217,11 +227,10 @@ export function loadConfig(opts: LoadOptions = {}): Config {
   if (launcherRaw) launcher = launcherRaw.split(/\s+/).filter(Boolean);
   else if (platform === "linux" && preformServerPath?.toLowerCase().endsWith(".exe")) launcher = ["wine"];
 
-  const usesWine = launcher.some((w) => /(^|[\\/])wine(64)?(\.exe)?$/i.test(w));
   const styleRaw = (env["PREFORM_SERVER_PATH_STYLE"] ?? "auto").trim().toLowerCase();
   let pathStyle: PathStyle;
   if (styleRaw === "wine" || styleRaw === "native") pathStyle = styleRaw;
-  else if (styleRaw === "auto" || styleRaw === "") pathStyle = spawn && usesWine ? "wine" : "native";
+  else if (styleRaw === "auto" || styleRaw === "") pathStyle = spawn && usesWine(launcher) ? "wine" : "native";
   else throw new Error(`PREFORM_SERVER_PATH_STYLE must be auto, native or wine, got ${JSON.stringify(env["PREFORM_SERVER_PATH_STYLE"])}`);
   const pathMap = parsePathMap(env["PREFORM_PATH_MAP"], home);
 

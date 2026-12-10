@@ -67,8 +67,9 @@ export function createMcpServer(app: AppContext): McpServer {
           const result = await t.handler(app, args as never, { progress: progressReporter(ctx), signal: ctx.mcpReq.signal });
           return { content: [{ type: "text", text: JSON.stringify(result ?? null, null, 2) }] };
         } catch (err) {
-          app.log(`[tool:${t.name}] ${errorText(err)}`);
-          return { isError: true, content: [{ type: "text", text: errorText(err) }] };
+          const text = errorText(err);
+          app.log(`[tool:${t.name}] ${text}`);
+          return { isError: true, content: [{ type: "text", text }] };
         }
       },
     );
