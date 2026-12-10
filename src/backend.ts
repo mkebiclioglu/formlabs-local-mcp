@@ -1,3 +1,10 @@
+import type { ChildProcess } from "node:child_process";
+
+/** Still running: neither exited nor killed by a signal (a killed child keeps `exitCode` null). */
+export function isRunning(proc: ChildProcess | undefined): proc is ChildProcess {
+  return !!proc && proc.exitCode === null && proc.signalCode === null;
+}
+
 /**
  * A backend owns the PreFormServer process (or the tunnel to one) and maps
  * file paths between this machine and the one PreFormServer runs on.

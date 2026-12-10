@@ -10,8 +10,8 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
-import { type Backend, isReachable, namesInServerDir, waitUntilReachable } from "./backend.js";
-import { DOWNLOAD_PAGE, usesWine, type Config } from "./config.js";
+import { type Backend, isReachable, isRunning, namesInServerDir, waitUntilReachable } from "./backend.js";
+import { DOWNLOAD_PAGE, spawnAllowed, usesWine, type Config } from "./config.js";
 import { toServerPath } from "./pathmap.js";
 
 export const READY_TOKEN = "READY FOR INPUT";
@@ -33,7 +33,7 @@ export class LocalBackend implements Backend {
 
   async ensureRunning(): Promise<void> {
     const cfg = this.cfg;
-    if (this.proc && this.proc.exitCode === null) {
+    if (isRunning(this.proc)) {
       if (await isReachable(cfg.baseUrl)) return;
       // Alive but not answering (renderer crash on a headless machine, hung listener): replace it.
       this.log("[preform] PreFormServer is running but not answering; restarting it");
@@ -44,7 +44,7 @@ export class LocalBackend implements Backend {
       return;
     }
     if (!cfg.spawn) {
-      if (!cfg.preformServerPath && !cfg.env["PREFORM_SERVER_URL"] && cfg.env["PREFORM_SPAWN"] !== "0") throw new Error(notInstalledMessage(cfg));
+      if (!cfg.preformServerPath && spawnAllowed(cfg)) throw new Error(notInstalledMessage(cfg));
       await waitUntilReachable(cfg.baseUrl, 3000).catch(() => {
         throw new Error(`PreFormServer at ${cfg.baseUrl} is not reachable. Spawning is disabled (PREFORM_SPAWN=0 or PREFORM_SERVER_URL set), so start PreFormServer yourself and try again.`);
       });
@@ -109,7 +109,7 @@ export class LocalBackend implements Backend {
   async shutdown(): Promise<void> {
     const proc = this.proc;
     this.proc = undefined;
-    if (!proc || proc.exitCode !== null) return;
+    if (!isRunning(proc)) return;
     const exited = new Promise<void>((r) => proc.once("exit", () => r()));
     proc.kill("SIGTERM");
     const timeout = new Promise<"timeout">((r) => setTimeout(() => r("timeout"), 10_000));

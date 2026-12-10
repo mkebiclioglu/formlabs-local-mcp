@@ -21,7 +21,7 @@ import { statSync } from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
-import { type Backend, namesInServerDir, waitUntilReachable } from "./backend.js";
+import { type Backend, isRunning, namesInServerDir, waitUntilReachable } from "./backend.js";
 import { DEFAULT_PORT, TOOL_CWD, validateRemoteHost, type Config, type RemoteConfig } from "./config.js";
 import { READY_TOKEN } from "./preform.js";
 
@@ -83,7 +83,8 @@ export class RemoteBackend implements Backend {
   private readonly host: string;
   private session: ChildProcess | undefined;
   private stagingDir: string | undefined;
-  private readonly staged = new Map<string, { remote: string; mtimeMs: number }>();
+  /** Remote path -> the local input uploaded there. Staged names are base names, so files from two folders can share one. */
+  private readonly staged = new Map<string, { local: string; mtimeMs: number }>();
   private readonly log: (line: string) => void;
   private readonly env: NodeJS.ProcessEnv;
   private exports = 0;
@@ -98,7 +99,7 @@ export class RemoteBackend implements Backend {
   }
 
   async ensureRunning(): Promise<void> {
-    if (this.session && this.session.exitCode === null) return;
+    if (isRunning(this.session)) return;
     const remotePort = this.remote.remotePort ?? DEFAULT_PORT;
     const spec: TunnelSpec = { localPort: this.opts.localPort, remotePort };
     if (this.remote.spawn) spec.command = remoteStartSnippet(remotePort, this.remote.serverPath, this.cfg.telemetry);
@@ -168,12 +169,12 @@ export class RemoteBackend implements Backend {
 
   async stageInput(localPath: string): Promise<string> {
     const mtimeMs = statSync(localPath).mtimeMs;
-    const cached = this.staged.get(localPath);
-    if (cached && cached.mtimeMs === mtimeMs) return cached.remote;
     await this.ensureStaging();
     const remote = this.remoteFor(localPath);
+    const held = this.staged.get(remote);
+    if (held?.local === localPath && held.mtimeMs === mtimeMs) return remote;
     await this.scp(localPath, `${this.host}:${remote}`);
-    this.staged.set(localPath, { remote, mtimeMs });
+    this.staged.set(remote, { local: localPath, mtimeMs });
     return remote;
   }
 
@@ -183,7 +184,9 @@ export class RemoteBackend implements Backend {
 
   async outputPath(localPath: string): Promise<string> {
     await this.ensureStaging();
-    return this.remoteOutputPath(localPath);
+    const remote = this.remoteOutputPath(localPath);
+    this.staged.delete(remote); // PreFormServer is about to overwrite any input uploaded under this name
+    return remote;
   }
 
   async collectOutput(localPath: string): Promise<void> {
@@ -208,6 +211,7 @@ export class RemoteBackend implements Backend {
   }
 
   async shutdown(): Promise<void> {
+    this.staged.clear();
     if (this.stagingDir) {
       const dir = this.stagingDir;
       this.stagingDir = undefined;
@@ -215,10 +219,10 @@ export class RemoteBackend implements Backend {
     }
     const proc = this.session;
     this.session = undefined;
-    if (proc && proc.exitCode === null) {
+    if (isRunning(proc)) {
       proc.kill("SIGTERM");
       await Promise.race([new Promise((r) => proc.once("exit", r)), new Promise((r) => setTimeout(r, 5000))]);
-      if (proc.exitCode === null) proc.kill("SIGKILL");
+      if (isRunning(proc)) proc.kill("SIGKILL");
     }
   }
 }

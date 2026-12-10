@@ -133,9 +133,56 @@ describe("create_scene", () => {
     const { app } = await appWith({ "POST /scene/": (_r, _b, res) => json(res, 400, { error: { code: "INPUT_ERROR", message: "Scene type not supported" } }) });
     await expect(callTool(app, "create_scene", { machine_type: "FORM-4-0", material_code: "X", layer_thickness_mm: 0.05 }, noProgress)).rejects.toThrow(/list_materials/);
   });
+  it("leaves the print setting to PreFormServer unless one is given", async () => {
+    const { app, calls } = await appWith({ "POST /scene/": (_r, _b, res) => json(res, 200, { id: "s" }) });
+    await callTool(app, "create_scene", { machine_type: "FORM-4-0", material_code: "FLGPBK05", layer_thickness_mm: 0.05 }, noProgress);
+    await callTool(app, "create_scene", { machine_type: "FORM-4-0", material_code: "FLGPBK05", layer_thickness_mm: 0.05, print_setting: "SUPPORTSV2" }, noProgress);
+    expect(calls.filter((c) => c.method === "POST").map((c) => JSON.parse(c.body))).toEqual([
+      { machine_type: "FORM-4-0", material_code: "FLGPBK05", layer_thickness_mm: 0.05 }, // "DEFAULT" does not exist for this combination
+      { machine_type: "FORM-4-0", material_code: "FLGPBK05", layer_thickness_mm: 0.05, print_setting: "SUPPORTSV2" },
+    ]);
+  });
   it("requires either fps_file or the full triple", async () => {
     const { app } = await appWith({});
     await expect(callTool(app, "create_scene", { machine_type: "FORM-4-0" }, noProgress)).rejects.toThrow(/fps_file/);
+  });
+});
+
+describe("update_scene", () => {
+  const scene = { id: "s", scene_settings: { machine_type: "FORM-4-0", material_code: "FLGPBK05", layer_thickness_mm: "0.1", print_setting: "DEFAULT" } };
+  const routes = (put: Parameters<typeof json>[2], status = 200) => ({
+    "GET /scene/s/": (_r: unknown, _b: string, res: Parameters<typeof json>[0]) => json(res, 200, scene),
+    "PUT /scene/s/": (_r: unknown, _b: string, res: Parameters<typeof json>[0]) => json(res, status, put),
+  });
+  it("sends the whole combination, filling what was left out from the scene", async () => {
+    const { app, calls } = await appWith(routes(scene));
+    await callTool(app, "update_scene", { scene_id: "s", layer_thickness_mm: 0.05 }, noProgress);
+    await callTool(app, "update_scene", { scene_id: "s", print_setting: "SUPPORTSV2" }, noProgress);
+    expect(calls.filter((c) => c.method === "PUT").map((c) => JSON.parse(c.body))).toEqual([
+      { machine_type: "FORM-4-0", material_code: "FLGPBK05", layer_thickness_mm: 0.05 }, // the old print setting is not carried over
+      { machine_type: "FORM-4-0", material_code: "FLGPBK05", layer_thickness_mm: "0.1", print_setting: "SUPPORTSV2" },
+    ]);
+  });
+  it("explains a combination PreForm does not offer, and refuses an empty update", async () => {
+    const { app } = await appWith(routes({ error: { code: "INPUT_ERROR", message: "Scene type not supported" } }, 400));
+    await expect(callTool(app, "update_scene", { scene_id: "s", machine_type: "FS30-1-0" }, noProgress)).rejects.toThrow(/machine_type=FS30-1-0 material_code=FLGPBK05.*list_materials/);
+    await expect(callTool(app, "update_scene", { scene_id: "s" }, noProgress)).rejects.toThrow(/Nothing to update/);
+  });
+});
+
+describe("pack_and_cage", () => {
+  it("sends packing_type as the plain value PreFormServer expects", async () => {
+    const { app, calls } = await appWith({ "POST /scene/pack-and-cage/": (_r, _b, res) => json(res, 200, { id: "s" }) });
+    await callTool(app, "pack_and_cage", { cage_label: "A1", packing_type: "PACK_HEIGHT", model_spacing_mm: 3 }, noProgress);
+    expect(JSON.parse(calls.find((c) => c.method === "POST")!.body)).toEqual({ models: "ALL", cage_label: "A1", model_spacing_mm: 3, packing_type: "PACK_HEIGHT" });
+  });
+});
+
+describe("get_user", () => {
+  it("says nobody is logged in instead of passing on an empty 404", async () => {
+    const { app } = await appWith({ "GET /user/": (_r, _b, res) => { res.writeHead(404); res.end(); } });
+    await expect(callTool(app, "get_user", {}, noProgress)).rejects.toThrow(/NOT_LOGGED_IN/);
+    await expect(app.client.get("/scene/x/models/y/")).rejects.toThrow(/NOT_FOUND|Not Found/);
   });
 });
 

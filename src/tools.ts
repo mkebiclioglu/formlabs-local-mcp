@@ -19,7 +19,7 @@ import * as z from "zod";
 import type { AppContext } from "./app.js";
 import { isRecord, PreFormError, type Json } from "./client.js";
 import { namesInServerDir } from "./backend.js";
-import { DOWNLOAD_PAGE, isLoopback, managedInstallDir, type Config } from "./config.js";
+import { DOWNLOAD_PAGE, adoptInstall, isLoopback, managedInstallDir, type Config } from "./config.js";
 import { installPreformServer, installedVersion } from "./installer.js";
 import { FORM, FPS, IMAGE, MODEL, STL, inputPath, outputDir, outputPath } from "./paths.js";
 import { machineTypeIds, withUnlistedPrinterTypes } from "./printers.js";
@@ -106,6 +106,15 @@ function progressFor(ctx: ToolCtx, label: string) {
   return async (fraction: number) => ctx.progress(fraction, label);
 }
 
+const SETTINGS = ["machine_type", "material_code", "layer_thickness_mm", "print_setting"] as const;
+
+/** PreFormServer's "Scene type not supported" does not say which values it would take; add that to the error. */
+function explainSettings(err: unknown, settings: Json): unknown {
+  if (!(err instanceof PreFormError) || err.code !== "INPUT_ERROR") return err;
+  const tried = SETTINGS.filter((k) => settings[k] !== undefined).map((k) => `${k}=${String(settings[k])}`).join(" ");
+  return new PreFormError(err.status, err.code, `${err.detail}. The combination ${tried} is not offered by PreForm. Call list_materials(machine_type=...) and use one of the listed scene_settings exactly.`, err.body);
+}
+
 /** PreFormServer keys per-model results by "{uuid}" while scene models use "uuid". */
 function bareId(id: string): string {
   return id.replace(/^\{|\}$/g, "");
@@ -164,11 +173,18 @@ tool({
   annotations: DESTRUCTIVE,
   input: z.object({ force: z.boolean().default(false).describe("Reinstall even if the latest version is already installed") }),
   async handler(app, { force }, ctx) {
-    const result = await installPreformServer(app.config, { force, log: app.log, progress: (f, m) => ctx.progress(f, m) });
-    if (!app.config.preformServerPath || !app.config.spawn) {
-      app.config.preformServerPath = result.executable;
-      app.config.spawn = !app.config.remote && !app.config.env["PREFORM_SERVER_URL"];
-    }
+    const result = await installPreformServer(app.config, {
+      force,
+      log: app.log,
+      progress: (f, m) => ctx.progress(f, m),
+      // A PreFormServer we started keeps running the old version, and on Windows locks the files about to be replaced.
+      async beforeReplace() {
+        if (app.backend.mode !== "local") return;
+        await app.backend.shutdown();
+        app.client.reset();
+      },
+    });
+    adoptInstall(app.config, result.executable);
     return { ...result, next: "Call health_check to start it." };
   },
 });
@@ -178,7 +194,14 @@ tool({
   description: "Return the Formlabs account currently logged in (after `login`).",
   annotations: READ_ONLY,
   input: z.object({}),
-  handler: (app) => app.client.get("/user/"),
+  async handler(app) {
+    try {
+      return await app.client.get("/user/");
+    } catch (err) {
+      if (err instanceof PreFormError && err.status === 404) throw new PreFormError(404, "NOT_LOGGED_IN", "No Formlabs account is logged in. Call login first.");
+      throw err;
+    }
+  },
 });
 
 // ---------------------------------------------------------------------------
@@ -194,7 +217,7 @@ tool({
     machine_type: z.string().optional().describe("e.g. FORM-4-0, FS30-1-0"),
     material_code: z.string().optional().describe("e.g. FLGPBK05"),
     layer_thickness_mm: layer.optional().describe('e.g. 0.1, 0.05, 0.025 or "ADAPTIVE"'),
-    print_setting: z.string().default("DEFAULT"),
+    print_setting: z.string().optional().describe("Omit for the combination's own default; not every combination has one named DEFAULT"),
     fps_file: z.string().optional().describe("Absolute path to a .fps file"),
   }),
   async handler(app, a) {
@@ -206,20 +229,12 @@ tool({
       if (!(a.machine_type && a.material_code && a.layer_thickness_mm !== undefined)) {
         throw new Error("Provide either fps_file or all of machine_type, material_code and layer_thickness_mm.");
       }
-      payload = { machine_type: a.machine_type, material_code: a.material_code, layer_thickness_mm: a.layer_thickness_mm, print_setting: a.print_setting };
+      payload = body({ machine_type: a.machine_type, material_code: a.material_code, layer_thickness_mm: a.layer_thickness_mm, print_setting: a.print_setting });
     }
     try {
       return await app.client.post("/scene/", payload);
     } catch (err) {
-      if (err instanceof PreFormError && err.code === "INPUT_ERROR" && !a.fps_file) {
-        throw new PreFormError(
-          err.status,
-          err.code,
-          `${err.detail}. The combination machine_type=${a.machine_type} material_code=${a.material_code} layer_thickness_mm=${a.layer_thickness_mm} is not offered by PreForm. Call list_materials(machine_type=...) and use one of the listed scene_settings exactly.`,
-          err.body,
-        );
-      }
-      throw err;
+      throw a.fps_file ? err : explainSettings(err, payload);
     }
   },
 });
@@ -242,13 +257,23 @@ tool({
 
 tool({
   name: "update_scene",
-  description: "Change a scene's printer, material, layer thickness or print setting while keeping its models.",
+  description:
+    "Change a scene's printer, material, layer thickness or print setting while keeping its models. Printer, material and layer thickness keep their current values when left out; print_setting, when left out, becomes the default for the resulting combination, which must be one list_materials offers.",
   annotations: MUTATING,
   input: z.object({ scene_id: sceneId, machine_type: z.string().optional(), material_code: z.string().optional(), layer_thickness_mm: layer.optional(), print_setting: z.string().optional() }),
-  handler(app, { scene_id, ...rest }) {
-    const payload = body(rest);
-    if (Object.keys(payload).length === 0) throw new Error("Nothing to update.");
-    return app.client.put(`/scene/${scene_id}/`, payload);
+  async handler(app, { scene_id, ...rest }) {
+    const changes = body(rest);
+    if (Object.keys(changes).length === 0) throw new Error("Nothing to update.");
+    // PreFormServer wants printer, material and layer thickness together, so the ones left out come from the scene.
+    // The print setting is not carried over: the old one may not exist for the new combination.
+    const scene = await app.client.get(`/scene/${scene_id}/`);
+    const current = isRecord(scene) && isRecord(scene["scene_settings"]) ? scene["scene_settings"] : {};
+    const settings = body(Object.fromEntries(SETTINGS.map((k) => [k, changes[k] ?? (k === "print_setting" ? undefined : current[k])])));
+    try {
+      return await app.client.put(`/scene/${scene_id}/`, settings);
+    } catch (err) {
+      throw explainSettings(err, settings);
+    }
   },
 });
 
@@ -359,7 +384,8 @@ tool({
 
 tool({
   name: "replace_model",
-  description: "Swap a model's mesh for a new file while keeping its placement and supports. Useful when the user re-exports a revised part. `file` must be an absolute path.",
+  description:
+    "Swap a model's mesh for a new file while keeping its placement and supports. Useful when the user re-exports a revised part. `file` must be an absolute path. The model gets a new id, returned as `model_properties.id`; the old id stops working.",
   annotations: MUTATING,
   input: z.object({ model_id: pathId, file: z.string(), scene_id: sceneId, repair_behavior: z.enum(["REPAIR", "ERROR", "IGNORE"]).default("REPAIR") }),
   async handler(app, { model_id, file, scene_id, repair_behavior }) {
@@ -511,7 +537,7 @@ tool({
   annotations: MUTATING,
   input: z.object({ models, cage_label: z.string().optional(), packing_type: z.enum(["PACK_VOLUME", "PACK_HEIGHT", "PACK_NORMAL", "PACK_NONE"]).optional(), model_spacing_mm: z.number().optional() }),
   handler: (app, { models: m, cage_label, packing_type, model_spacing_mm }) =>
-    app.client.post("/scene/pack-and-cage/", body({ models: m, cage_label, model_spacing_mm, packing_type: packing_type ? { packing_type } : undefined })),
+    app.client.post("/scene/pack-and-cage/", body({ models: m, cage_label, model_spacing_mm, packing_type })),
 });
 
 tool({

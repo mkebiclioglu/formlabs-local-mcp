@@ -10,10 +10,12 @@
  */
 
 import { execFile } from "node:child_process";
+import { once } from "node:events";
 import { X509Certificate } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { finished } from "node:stream/promises";
 import { promisify } from "node:util";
 import { DOWNLOAD_PAGE, TOOL_CWD, managedExecutable, managedInstallDir, type Config, type Platform } from "./config.js";
 import { checkZipEntries, extractZipNode, listZipEntries } from "./zip.js";
@@ -90,6 +92,8 @@ export interface InstallOptions {
   progress?: (fraction: number, message: string) => Promise<void>;
   /** CPU architecture used to pick the macOS build; defaults to the running process's. */
   arch?: string;
+  /** Runs after the download is verified, right before an existing install is replaced: stop a PreFormServer running from it here. */
+  beforeReplace?: () => Promise<void>;
 }
 
 const RELEASE_PATH = /^\/PreFormServer\/Release\/(\d+\.\d+\.\d+)\/PreForm_Server_(mac-arm64|mac|win)_[A-Za-z0-9._-]+\.zip$/;
@@ -185,7 +189,7 @@ export function readInstallMeta(installDir: string): InstallMeta | undefined {
   }
 }
 
-async function download(url: string, dest: string, log: (l: string) => void, progress?: InstallOptions["progress"]): Promise<void> {
+export async function download(url: string, dest: string, log: (l: string) => void, progress?: InstallOptions["progress"]): Promise<void> {
   const resp = await fetch(url, { redirect: "follow", headers: { "user-agent": "formlabs-local-mcp" }, signal: AbortSignal.timeout(30 * 60_000) });
   if (!resp.ok || !resp.body) throw new Error(`Download failed: HTTP ${resp.status} for ${url}`);
   const asked = new URL(url);
@@ -194,6 +198,9 @@ async function download(url: string, dest: string, log: (l: string) => void, pro
   const declared = Number(resp.headers.get("content-length") ?? 0);
   if (declared > MAX_DOWNLOAD_BYTES) throw new Error(`Download too large (${declared} bytes)`);
   const out = createWriteStream(dest);
+  // Settles when the file is on disk, or as soon as the stream fails (disk full, folder gone).
+  const written = finished(out);
+  written.catch(() => {}); // awaited below; a failure before then must not count as unhandled
   let received = 0;
   let lastPct = -1;
   const reader = resp.body.getReader();
@@ -203,7 +210,7 @@ async function download(url: string, dest: string, log: (l: string) => void, pro
       if (done) break;
       received += value.byteLength;
       if (received > MAX_DOWNLOAD_BYTES) throw new Error(`Download too large (> ${MAX_DOWNLOAD_BYTES} bytes)`);
-      if (!out.write(value)) await new Promise<void>((r) => out.once("drain", () => r()));
+      if (!out.write(value)) await Promise.race([once(out, "drain"), written]);
       if (declared > 0) {
         const pct = Math.floor((received / declared) * 10) * 10;
         if (pct !== lastPct) {
@@ -213,12 +220,13 @@ async function download(url: string, dest: string, log: (l: string) => void, pro
         }
       }
     }
-  } finally {
-    await new Promise<void>((resolve, reject) => {
-      out.once("error", reject);
-      out.end(() => resolve());
-    });
+  } catch (err) {
+    out.destroy();
+    void reader.cancel().catch(() => {});
+    throw err;
   }
+  out.end();
+  await written;
   if (declared > 0 && received !== declared) throw new Error(`Download truncated: got ${received} of ${declared} bytes`);
 }
 
@@ -395,6 +403,7 @@ export async function installPreformServer(cfg: Config, opts: InstallOptions = {
     await (opts.verify ?? defaultVerify)(bundle, cfg);
 
     const finalBundle = cfg.platform === "darwin" ? path.join(installDir, "PreFormServer.app") : path.join(installDir, "PreFormServer");
+    await opts.beforeReplace?.();
     rmSync(finalBundle, { recursive: true, force: true });
     renameSync(bundle, finalBundle);
     const meta: InstallMeta = { version: release.version, sourceUrl: url, installedAt: new Date().toISOString(), platform: cfg.platform };

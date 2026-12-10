@@ -66,6 +66,14 @@ describe("outputPath", () => {
     const { root, cfg } = sandbox();
     expect(() => outputPath(join(root, "missing", "job.form"), cfg, FORM)).toThrow(/directory/);
   });
+  it("refuses a symlink whose target does not exist yet, wherever it points", () => {
+    const { root, cfg } = sandbox();
+    const outside = tmp();
+    symlinkSync(join(outside, "planted.form"), join(root, "parts", "job.form"));
+    expect(() => outputPath(join(root, "parts", "job.form"), cfg, FORM)).toThrow(/symbolic link/);
+    symlinkSync(join(outside, "newdir"), join(root, "parts", "sub"));
+    expect(() => outputPath(join(root, "parts", "sub", "job.form"), cfg, FORM)).toThrow(/symbolic link/);
+  });
   it("enforces the extension", () => {
     const { root, cfg } = sandbox();
     expect(() => outputPath(join(root, "parts", "job.sh"), cfg, FORM)).toThrow(/must end in/);

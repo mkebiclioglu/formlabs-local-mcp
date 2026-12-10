@@ -155,7 +155,7 @@ async function handle(resp: Response): Promise<unknown> {
     }
   }
   let code: string | undefined;
-  let message = text;
+  let message = text || resp.statusText; // PreFormServer answers some 404s with an empty body
   let body: unknown;
   try {
     body = JSON.parse(text);

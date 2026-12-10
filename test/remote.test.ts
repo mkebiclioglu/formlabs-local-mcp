@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { ChildProcess } from "node:child_process";
 import { createServer } from "node:http";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -67,6 +68,42 @@ describe.skipIf(isWin)("RemoteBackend", () => {
       http.close();
     }
     expect(readFileSync(log, "utf8")).toContain("rm -rf");
+  });
+
+  it("keeps same-named files from different folders apart, and restarts a session that was killed", async () => {
+    const { dir, log } = fakeSshBin();
+    const http = createServer((_req, res) => { res.writeHead(200, { "content-type": "application/json" }); res.end('{"version":"x"}'); });
+    await new Promise<void>((r) => http.listen(0, "127.0.0.1", r));
+    const localPort = (http.address() as { port: number }).port;
+    const home = tmp();
+    const cfg = makeConfig({ home, allowedPaths: [home], remote: { host: "me@mini", port: 22, serverPath: "/x/PreFormServer", spawn: true }, baseUrl: `http://127.0.0.1:${localPort}` });
+    const backend = new RemoteBackend(cfg, { localPort, env: { ...process.env, PATH: `${dir}:${process.env["PATH"]}` }, log: () => {} });
+    const sessions = () => readFileSync(log, "utf8").split("\n").filter((l) => l.startsWith("ssh ") && l.includes("--port")).length;
+    try {
+      await backend.ensureRunning();
+      for (const [folder, content] of [["a", "AAA"], ["b", "BBB"]] as const) {
+        mkdirSync(join(home, folder));
+        writeFileSync(join(home, folder, "part.stl"), content);
+      }
+      const a = join(home, "a", "part.stl");
+      expect(readFileSync(await backend.stageInput(a), "utf8")).toBe("AAA");
+      expect(readFileSync(await backend.stageInput(join(home, "b", "part.stl")), "utf8")).toBe("BBB");
+      expect(readFileSync(await backend.stageInput(a), "utf8")).toBe("AAA"); // not b's upload under the same name
+
+      // An output written under the name of a staged input must not be mistaken for that input later.
+      writeFileSync(await backend.outputPath(join(home, "out", "part.stl")), "EXPORTED");
+      expect(readFileSync(await backend.stageInput(a), "utf8")).toBe("AAA");
+
+      expect(sessions()).toBe(1);
+      const session = (backend as unknown as { session: ChildProcess }).session;
+      session.kill("SIGKILL");
+      await new Promise((r) => session.once("exit", r));
+      await backend.ensureRunning();
+      expect(sessions()).toBe(2);
+    } finally {
+      await backend.shutdown();
+      http.close();
+    }
   });
 
   it("sanitizes staged file names", () => {
