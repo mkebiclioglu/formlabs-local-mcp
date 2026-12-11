@@ -58,7 +58,7 @@ function check(raw: string, cfg: Config, extensions: string[] | "directory", mus
       `Path must be absolute (got ${JSON.stringify(raw)}). Resolve it against the working directory first; PreFormServer does not accept relative paths.`,
     );
   }
-  if (cfg.platform !== "win32" && raw.includes("\\")) {
+  if (path.sep === "/" && raw.includes("\\")) {
     // Part of a file name here, but a separator to a PreFormServer under Wine: "x\\..\\.ssh\\k.form" would be checked as one name and written somewhere else.
     throw new PathNotAllowed(`${JSON.stringify(raw)} contains a backslash, which is not allowed in file paths.`);
   }

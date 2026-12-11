@@ -52,13 +52,12 @@ describe("inputPath", () => {
     symlinkSync(outside, join(root, "parts", "link"));
     expect(() => inputPath(join(root, "parts", "link", "secret.stl"), cfg)).toThrow(/outside the allowed/);
   });
-  it("refuses backslashes, which a PreFormServer under Wine reads as separators", () => {
+  // Only where a backslash is part of a file name; on Windows it is the separator and every path has them.
+  it.skipIf(process.platform === "win32")("refuses backslashes, which a PreFormServer under Wine reads as separators", () => {
     const { root, cfg } = sandbox();
     writeFileSync(join(root, "parts", "x\\..\\..\\.ssh\\keys.stl"), "");
-    for (const platform of ["linux", "darwin"] as const) {
-      expect(() => inputPath(join(root, "parts", "x\\..\\..\\.ssh\\keys.stl"), { ...cfg, platform })).toThrow(/backslash/);
-      expect(() => outputPath(join(root, "parts", "x\\..\\evil.form"), { ...cfg, platform }, FORM)).toThrow(/backslash/);
-    }
+    expect(() => inputPath(join(root, "parts", "x\\..\\..\\.ssh\\keys.stl"), cfg)).toThrow(/backslash/);
+    expect(() => outputPath(join(root, "parts", "x\\..\\evil.form"), cfg, FORM)).toThrow(/backslash/);
   });
   it("allows what is inside an allowed directory even when that directory is hidden", () => {
     const { root, cfg } = sandbox();
