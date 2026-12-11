@@ -31,11 +31,36 @@ export const FORMLABS_BUNDLE_ID = "com.formlabs.PreFormServer";
  * Leaf subject on Formlabs' Windows Authenticode signature (Microsoft Trusted
  * Signing). PowerShell and newer osslsigncode print "CN=..., O=..."; older
  * osslsigncode prints OpenSSL's legacy "/C=US/.../O=.../CN=..." form. Both the
- * CN and the O must name Formlabs Inc. on the same subject.
+ * CN and the O must name Formlabs Inc., each as a whole field of the subject.
  */
 export function isFormlabsSubject(subject: string): boolean {
-  const hasField = (field: string) => new RegExp(`(^|[,/]\\s*)${field}=Formlabs Inc\\.(\\s*[,/]|$)`).test(subject.trim());
-  return hasField("CN") && hasField("O");
+  const fields = subjectFields(subject);
+  return fields.includes("CN=Formlabs Inc.") && fields.includes("O=Formlabs Inc.");
+}
+
+/**
+ * The "KEY=value" fields of a printed subject. The form decides the separator, and commas inside a
+ * value (escaped with a backslash, or inside double quotes) do not split it, so text within another
+ * field's value, as in "OU=x/CN=Formlabs Inc./y" or "OU=a\,CN=Formlabs Inc.", is not a field of its own.
+ */
+function subjectFields(subject: string): string[] {
+  const s = subject.trim();
+  if (s.startsWith("/")) return s.slice(1).split("/"); // the legacy form escapes nothing
+  const fields: string[] = [];
+  let current = "";
+  let quoted = false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i]!;
+    if (c === "\\") current += c + (s[++i] ?? "");
+    else if (c === "," && !quoted) {
+      fields.push(current);
+      current = "";
+    } else {
+      if (c === '"') quoted = !quoted;
+      current += c;
+    }
+  }
+  return [...fields, current].map((f) => f.trim());
 }
 
 /**
