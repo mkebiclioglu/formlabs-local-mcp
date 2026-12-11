@@ -23,7 +23,7 @@ export class PreFormError extends Error {
   }
 }
 
-const READ_TIMEOUT_MS = 620_000; // PreFormServer caps blocking calls at 10 minutes.
+const READ_TIMEOUT_MS = 620_000; // PreFormServer caps blocking calls at 10 minutes; Node's fetch stops waiting for a first byte after 5.
 
 export class PreFormClient {
   private ready = false;
@@ -74,6 +74,11 @@ export class PreFormClient {
       }
       resp = await fetch(url, init);
     } catch (err) {
+      const e = err as Error & { cause?: { code?: string } };
+      if (e.name === "TimeoutError" || e.cause?.code === "UND_ERR_HEADERS_TIMEOUT" || e.cause?.code === "UND_ERR_BODY_TIMEOUT") {
+        // Slow is not dead: keep the connection state, so the next call does not take a busy server for a hung one and restart it.
+        throw new PreFormError(504, "REQUEST_TIMEOUT", `PreFormServer did not finish ${method} ${path} in time and may still be working on it. Look at the scene before repeating the call.`);
+      }
       this.reset(); // PreFormServer may have died; the next call restarts it
       throw new PreFormError(0, "CONNECTION_FAILED", `PreFormServer at ${this.config.baseUrl} did not answer (${(err as Error).message}). It may have crashed; the next call will restart it.`);
     }

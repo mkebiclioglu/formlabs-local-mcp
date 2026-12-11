@@ -134,10 +134,29 @@ describe("adoptInstall", () => {
       expect(cfg.spawn, JSON.stringify(env)).toBe(false);
     }
   });
+  it("picks up the Wine launcher and Z: paths for a fresh install on Linux", () => {
+    const cfg = loadConfig({ env: {}, home: "/h", platform: "linux", findServer: () => undefined });
+    expect(cfg).toMatchObject({ launcher: [], pathStyle: "native" });
+    adoptInstall(cfg, "/h/.local/share/formlabs-local-mcp/PreFormServer/PreFormServer.exe");
+    expect(cfg).toMatchObject({ spawn: true, launcher: ["wine"], pathStyle: "wine" });
+  });
   it("leaves an explicit PREFORM_SERVER_PATH in charge", () => {
     const cfg = load({ PREFORM_SERVER_PATH: "/x/y" });
     adoptInstall(cfg, "/managed/PreFormServer");
     expect(cfg).toMatchObject({ preformServerPath: "/x/y", spawn: true });
+  });
+});
+
+describe("on/off settings", () => {
+  const load = (env: Record<string, string>) => loadConfig({ env, home: "/h", platform: "darwin", findServer: () => undefined });
+  it("accepts the usual spellings either way", () => {
+    for (const on of ["1", "true", "YES", " on "]) expect(load({ FORMLABS_ALLOW_HIDDEN_PATHS: on }).allowHiddenPaths, on).toBe(true);
+    for (const off of ["0", "false", "No", "off", ""]) expect(load({ FORMLABS_ALLOW_HIDDEN_PATHS: off }).allowHiddenPaths, off).toBe(false);
+  });
+  it("refuses a value that is neither, instead of reading it as on", () => {
+    for (const name of ["FORMLABS_ALLOW_HIDDEN_PATHS", "FORMLABS_ALLOW_REMOTE_LOGIN", "PREFORM_INSTALL_UNVERIFIED", "PREFORM_SPAWN", "PREFORM_TELEMETRY"]) {
+      expect(() => load({ [name]: "n" }), name).toThrow(new RegExp(name));
+    }
   });
 });
 

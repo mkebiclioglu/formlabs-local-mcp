@@ -28,10 +28,18 @@ export function notInstalledMessage(cfg: Config): string {
 export class LocalBackend implements Backend {
   readonly mode = "local" as const;
   private proc: ChildProcess | undefined;
+  private starting: Promise<void> | undefined;
 
   constructor(private readonly cfg: Config, private readonly log: (line: string) => void = (l) => console.error(l)) {}
 
-  async ensureRunning(): Promise<void> {
+  /** One start at a time: a second caller arriving mid-start waits for it instead of taking the half-started server for a hung one. */
+  ensureRunning(): Promise<void> {
+    return (this.starting ??= this.start().finally(() => {
+      this.starting = undefined;
+    }));
+  }
+
+  private async start(): Promise<void> {
     const cfg = this.cfg;
     if (isRunning(this.proc)) {
       if (await isReachable(cfg.baseUrl)) return;

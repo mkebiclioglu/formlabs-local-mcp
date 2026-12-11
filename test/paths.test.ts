@@ -52,6 +52,24 @@ describe("inputPath", () => {
     symlinkSync(outside, join(root, "parts", "link"));
     expect(() => inputPath(join(root, "parts", "link", "secret.stl"), cfg)).toThrow(/outside the allowed/);
   });
+  // Only where a backslash is part of a file name; on Windows it is the separator and every path has them.
+  it.skipIf(process.platform === "win32")("refuses backslashes, which a PreFormServer under Wine reads as separators", () => {
+    const { root, cfg } = sandbox();
+    writeFileSync(join(root, "parts", "x\\..\\..\\.ssh\\keys.stl"), "");
+    expect(() => inputPath(join(root, "parts", "x\\..\\..\\.ssh\\keys.stl"), cfg)).toThrow(/backslash/);
+    expect(() => outputPath(join(root, "parts", "x\\..\\evil.form"), cfg, FORM)).toThrow(/backslash/);
+  });
+  it("allows what is inside an allowed directory even when that directory is hidden", () => {
+    const { root, cfg } = sandbox();
+    mkdirSync(join(root, ".cache", "models", ".git"), { recursive: true });
+    writeFileSync(join(root, ".cache", "models", "a.stl"), "");
+    writeFileSync(join(root, ".cache", "models", ".git", "b.stl"), "");
+    for (const allowedPaths of [[root, join(root, ".cache", "models")], [join(root, ".cache", "models"), root]]) {
+      expect(inputPath(join(root, ".cache", "models", "a.stl"), { ...cfg, allowedPaths })).toContain("a.stl");
+      expect(() => inputPath(join(root, ".cache", "models", ".git", "b.stl"), { ...cfg, allowedPaths })).toThrow(/hidden/);
+      expect(() => inputPath(join(root, ".ssh", "keys.stl"), { ...cfg, allowedPaths })).toThrow(/hidden/);
+    }
+  });
   it("covers the common model formats", () => {
     expect(MODEL).toEqual(expect.arrayContaining([".stl", ".obj", ".3mf", ".step", ".stp"]));
   });

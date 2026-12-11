@@ -128,6 +128,17 @@ describe("ids in request paths", () => {
   });
 });
 
+describe("ids that URL parsing would rewrite", () => {
+  it("refuses control characters, which would turn an id into a parent-directory step", async () => {
+    const { app, calls } = await appWith({});
+    for (const model_id of [".\t.", ".\n.", "a\rb", "\u0000"]) {
+      await expect(callTool(app, "delete_model", { model_id, scene_id: "s" }, noProgress), JSON.stringify(model_id)).rejects.toThrow(/plain id/);
+    }
+    await expect(callTool(app, "get_device", { device_id: ".\t." }, noProgress)).rejects.toThrow(/plain id/);
+    expect(calls.filter((c) => c.method === "DELETE")).toEqual([]);
+  });
+});
+
 describe("create_scene", () => {
   it("explains INPUT_ERROR in terms of list_materials", async () => {
     const { app } = await appWith({ "POST /scene/": (_r, _b, res) => json(res, 400, { error: { code: "INPUT_ERROR", message: "Scene type not supported" } }) });
@@ -145,6 +156,39 @@ describe("create_scene", () => {
   it("requires either fps_file or the full triple", async () => {
     const { app } = await appWith({});
     await expect(callTool(app, "create_scene", { machine_type: "FORM-4-0" }, noProgress)).rejects.toThrow(/fps_file/);
+  });
+});
+
+describe("the scene a call acts on when scene_id is left out", () => {
+  const routes = {
+    "POST /scene/": (_r: unknown, _b: string, res: Parameters<typeof json>[0]) => json(res, 200, { id: "made" }),
+    "GET /scene/made/": (_r: unknown, _b: string, res: Parameters<typeof json>[0]) => json(res, 200, { id: "made", models: [] }),
+    "GET /scene/default/": (_r: unknown, _b: string, res: Parameters<typeof json>[0]) => json(res, 200, { id: "builtin", models: [] }),
+    "GET /scene/other/": (_r: unknown, _b: string, res: Parameters<typeof json>[0]) => json(res, 200, { id: "other", models: [] }),
+    "DELETE /scene/made/": (_r: unknown, _b: string, res: Parameters<typeof json>[0]) => { res.writeHead(204); res.end(); },
+  };
+  const create = { machine_type: "FORM-4-0", material_code: "FLGPBK05", layer_thickness_mm: 0.1 };
+  const sceneOf = async (app: AppContext, args: object = {}) => ((await callTool(app, "get_scene", args, noProgress)) as { id: string }).id;
+
+  it("is the scene create_scene returned, not PreFormServer's built-in default", async () => {
+    const { app } = await appWith(routes);
+    expect(await sceneOf(app)).toBe("builtin"); // nothing created yet
+    await callTool(app, "create_scene", create, noProgress);
+    expect(await sceneOf(app)).toBe("made");
+    expect(await sceneOf(app, { scene_id: "default" })).toBe("made");
+    expect(await sceneOf(app, { scene_id: "other" })).toBe("other"); // an explicit id always wins
+  });
+  it("is forgotten when that scene is deleted", async () => {
+    const { app } = await appWith(routes);
+    await callTool(app, "create_scene", create, noProgress);
+    await callTool(app, "delete_scene", { scene_id: "made" }, noProgress);
+    expect(await sceneOf(app)).toBe("builtin");
+  });
+  it("says so when that scene is gone, as after a PreFormServer restart", async () => {
+    const { app } = await appWith({ ...routes, "GET /scene/made/": (_r, _b, res) => json(res, 400, { error: { code: "OPERATION_FAILED", message: "No such scene" } }) });
+    await callTool(app, "create_scene", create, noProgress);
+    await expect(sceneOf(app)).rejects.toThrow(/SCENE_GONE.*create_scene/);
+    await expect(sceneOf(app, { scene_id: "made" })).rejects.toThrow(/No such scene/); // an id the caller chose is reported as is
   });
 });
 
@@ -312,6 +356,31 @@ describe("list_materials", () => {
     expect(out.printer_types.map((p) => p.label)).toEqual(["Form 4"]);
   });
 
+  it("returns an index without settings unless a filter is given, and narrows by material", async () => {
+    const setting = (machine_type: string, material_code: string) => ({ label: "0.100 mm", scene_settings: { machine_type, material_code, layer_thickness_mm: 0.1, print_setting: "DEFAULT" } });
+    const { app } = await appWith({ "GET /list-materials/": (_r, _b, res) => json(res, 200, { printer_types: [
+      { label: "Form 4", supported_machine_type_ids: ["FORM-4-0"], materials: [
+        { label: "Black V5", description: "matte", material_settings: [setting("FORM-4-0", "FLGPBK05")] },
+        { label: "Grey V5", description: "grey", material_settings: [setting("FORM-4-0", "FLGPGR05")] },
+      ] },
+      { label: "Fuse 1+", supported_machine_type_ids: ["FS30-1-0"], materials: [{ label: "Nylon 12", material_settings: [setting("FS30-1-0", "FLP12G01")] }] },
+      { label: "Fuse X1", supported_machine_type_ids: ["FUSX-1-0"], materials: [] },
+    ] }) });
+    const index = (await callTool(app, "list_materials", {}, noProgress)) as { printer_types: unknown[]; note: string };
+    expect(index.printer_types.slice(0, 2)).toEqual([
+      { label: "Form 4", machine_types: ["FORM-4-0"], materials: [{ label: "Black V5", material_codes: ["FLGPBK05"] }, { label: "Grey V5", material_codes: ["FLGPGR05"] }] },
+      { label: "Fuse 1+", machine_types: ["FS30-1-0"], materials: [{ label: "Nylon 12", material_codes: ["FLP12G01"] }] },
+    ]);
+    expect(index.note).toContain("machine_type");
+    type Full = { printer_types: { label: string; materials: { label: string; material_settings: unknown[] }[] }[] };
+    const byName = (await callTool(app, "list_materials", { machine_type: "FORM-4-0", material: "black" }, noProgress)) as Full;
+    expect(byName.printer_types).toHaveLength(1);
+    expect(byName.printer_types[0]!.materials.map((m) => m.label)).toEqual(["Black V5"]);
+    expect(byName.printer_types[0]!.materials[0]!.material_settings).toHaveLength(1);
+    const byCode = (await callTool(app, "list_materials", { material: "flp12" }, noProgress)) as Full;
+    expect(byCode.printer_types.map((p) => p.label)).toEqual(["Fuse 1+"]);
+  });
+
   it("adds the Fuse X1 while PreFormServer leaves it out of the list", async () => {
     const { app } = await appWith({ "GET /list-materials/": (_r, _b, res) => json(res, 200, { printer_types: [
       { label: "Fuse 1+", supported_machine_type_ids: ["FS30-1-0"], materials: [] },
@@ -339,6 +408,17 @@ describe("preform_status", () => {
     const out = (await callTool(app, "preform_status", {}, noProgress)) as Record<string, unknown>;
     expect(out).toMatchObject({ installed: false, mode: "local" });
     expect(out["download_page"]).toContain("formlabs.com");
+    expect(out["hint"]).toContain("install_preform_server");
+  });
+  it("does not suggest installing here when PreFormServer runs elsewhere", async () => {
+    for (const env of [{ PREFORM_SERVER_URL: "http://127.0.0.1:44388" }, { PREFORM_SPAWN: "0" }]) {
+      const { app } = await appWith({}, { env });
+      const out = (await callTool(app, "preform_status", {}, noProgress)) as { hint: string };
+      expect(out.hint, JSON.stringify(env)).toMatch(/already running/);
+      expect(out.hint).not.toContain("install_preform_server");
+    }
+    const { app } = await appWith({}, { remote: { host: "me@mini", port: 22, spawn: true } });
+    expect(((await callTool(app, "preform_status", {}, noProgress)) as { hint: string }).hint).toMatch(/me@mini over ssh/);
   });
 });
 

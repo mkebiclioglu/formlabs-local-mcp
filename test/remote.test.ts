@@ -106,6 +106,12 @@ describe.skipIf(isWin)("RemoteBackend", () => {
     }
   });
 
+  it("fails the call, not the process, when ssh cannot be started in tunnel-only mode", async () => {
+    const cfg = makeConfig({ remote: { host: "me@mini", port: 22, spawn: false }, baseUrl: "http://127.0.0.1:1" });
+    const backend = new RemoteBackend(cfg, { localPort: 1, env: { PATH: tmp() }, log: () => {} });
+    await expect(backend.ensureRunning()).rejects.toThrow(/Could not run ssh/);
+  });
+
   it("sanitizes staged file names", () => {
     const cfg = makeConfig({ remote: { host: "h", port: 22, spawn: false } });
     const b = new RemoteBackend(cfg, { localPort: 1 });

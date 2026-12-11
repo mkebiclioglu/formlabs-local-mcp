@@ -44,6 +44,10 @@ async function main(stlArg?: string): Promise<number> {
     const sceneId = scene.id ?? "default";
     check("create_scene", !!scene.id, `id=${sceneId}`);
 
+    // Tools called without a scene id must act on the scene just created, not PreFormServer's built-in default one.
+    const implied = await call<{ id?: string }>("get_scene");
+    check("scene_id left out means the created scene", implied.id === scene.id, `id=${implied.id}`);
+
     const stl = stlArg ?? path.join(workdir, "cube.stl");
     if (!stlArg) writeFileSync(stl, cubeStl());
     const model = await call<{ id?: string }>("import_model", { file: stl, scene_id: sceneId });

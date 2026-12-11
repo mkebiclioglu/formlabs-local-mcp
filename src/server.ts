@@ -10,7 +10,7 @@ import { createRequire } from "node:module";
 import type { AppContext } from "./app.js";
 import { PathNotAllowed } from "./paths.js";
 import { PreFormError } from "./client.js";
-import { enabledTools, type ToolCtx } from "./tools.js";
+import { enabledTools, runTool, type ToolCtx } from "./tools.js";
 
 const require = createRequire(import.meta.url);
 export const VERSION: string = (require("../package.json") as { version: string }).version;
@@ -19,6 +19,7 @@ const BASE_INSTRUCTIONS =
   "Prepares and sends 3D print jobs through a local Formlabs PreFormServer. " +
   "Typical flow: create_scene -> import_model -> auto_orient -> auto_support -> auto_layout (SLA) or auto_pack (SLS) -> " +
   "get_print_validation -> estimate_print_time -> save_form or print_to_printer. " +
+  "Tools act on the scene create_scene or load_form last returned unless you pass another scene_id. " +
   "File paths must be absolute and live under the user's home directory. " +
   "If health_check reports PreFormServer is not installed, ask the user and then call install_preform_server. ";
 
@@ -64,8 +65,9 @@ export function createMcpServer(app: AppContext): McpServer {
       { description: t.description, inputSchema: t.input, annotations: t.annotations },
       async (args, ctx) => {
         try {
-          const result = await t.handler(app, args as never, { progress: progressReporter(ctx), signal: ctx.mcpReq.signal });
-          return { content: [{ type: "text", text: JSON.stringify(result ?? null, null, 2) }] };
+          const result = await runTool(app, t, args, { progress: progressReporter(ctx), signal: ctx.mcpReq.signal });
+          // Compact: the reader is a model, and indentation nearly doubles the size of the larger results.
+          return { content: [{ type: "text", text: JSON.stringify(result ?? null) }] };
         } catch (err) {
           const text = errorText(err);
           app.log(`[tool:${t.name}] ${text}`);

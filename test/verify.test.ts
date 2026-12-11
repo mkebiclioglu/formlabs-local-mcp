@@ -46,8 +46,8 @@ describe("verifyLinux", () => {
     await expect(verifyLinux("/x", makeConfig(), async () => ({ stdout: legacy, stderr: "" }))).resolves.toBeUndefined();
   });
   it("rejects a failed verification, a wrong subject, and a missing tool", async () => {
-    await expect(verifyLinux("/x", makeConfig(), async () => ({ stdout: GOOD.replace("Signature verification: ok", "Signature verification: failed").replace("Succeeded", "Failed"), stderr: "" }))).rejects.toThrow(/Cannot verify/);
-    await expect(verifyLinux("/x", makeConfig(), async () => ({ stdout: GOOD.replace(/Formlabs Inc\./g, "Someone Else"), stderr: "" }))).rejects.toThrow(/Cannot verify/);
+    await expect(verifyLinux("/x", makeConfig(), async () => ({ stdout: GOOD.replace("Signature verification: ok", "Signature verification: failed").replace("Succeeded", "Failed"), stderr: "" }))).rejects.toThrow(/failed the Authenticode check/);
+    await expect(verifyLinux("/x", makeConfig(), async () => ({ stdout: GOOD.replace(/Formlabs Inc\./g, "Someone Else"), stderr: "" }))).rejects.toThrow(/not signed by Formlabs/);
     await expect(verifyLinux("/x", makeConfig(), async () => { throw new Error("osslsigncode is not installed"); })).rejects.toThrow(/not installed/);
   });
   it("ignores Formlabs subjects that are not the signer's (embedded certificate list, chain)", async () => {
@@ -56,10 +56,10 @@ describe("verifyLinux", () => {
       "Timestamp Server",
       "\nNumber of certificates: 2\n\tSigner #0:\n\t\tSubject: CN=Evil Corp,O=Evil Corp,C=US\n\tSigner #1:\n\t\tSubject: CN=Formlabs Inc.,O=Formlabs Inc.,C=US\n\nTimestamp Server",
     );
-    await expect(verifyLinux("/x", makeConfig(), async () => ({ stdout: decoy, stderr: "" }))).rejects.toThrow(/Cannot verify/);
+    await expect(verifyLinux("/x", makeConfig(), async () => ({ stdout: decoy, stderr: "" }))).rejects.toThrow(/Refusing to install/);
     // Two signatures: both signers must be Formlabs.
     const second = GOOD + GOOD.replace("CN=Formlabs Inc.,O=Formlabs Inc.,L=Somerville,ST=Massachusetts,C=US", "CN=Evil Corp,O=Evil Corp,C=US");
-    await expect(verifyLinux("/x", makeConfig(), async () => ({ stdout: second, stderr: "" }))).rejects.toThrow(/Cannot verify/);
+    await expect(verifyLinux("/x", makeConfig(), async () => ({ stdout: second, stderr: "" }))).rejects.toThrow(/Refusing to install/);
   });
   it("reads the signer from current osslsigncode output (separator line, chain listed afterwards)", async () => {
     const current = GOOD.replace("Signer's certificate:\n", "Signer's certificate:\n\t------------------\n").replace(
@@ -68,7 +68,10 @@ describe("verifyLinux", () => {
     );
     await expect(verifyLinux("/x", makeConfig(), async () => ({ stdout: current, stderr: "" }))).resolves.toBeUndefined();
   });
-  it("honours the explicit unverified opt-in only", async () => {
-    await expect(verifyLinux("/x", makeConfig({ installUnverified: true }), async () => { throw new Error("osslsigncode is not installed"); })).resolves.toBeUndefined();
+  it("honours the unverified opt-in when the check cannot be made, never when it was made and failed", async () => {
+    const optIn = makeConfig({ installUnverified: true });
+    await expect(verifyLinux("/x", optIn, async () => { throw new Error("osslsigncode is not installed"); })).resolves.toBeUndefined();
+    await expect(verifyLinux("/x", optIn, async () => ({ stdout: GOOD.replace("Signature verification: ok", "Signature verification: failed"), stderr: "" }))).rejects.toThrow(/Refusing to install/);
+    await expect(verifyLinux("/x", optIn, async () => ({ stdout: GOOD.replace(/Formlabs Inc\./g, "Someone Else"), stderr: "" }))).rejects.toThrow(/Refusing to install/);
   });
 });

@@ -12,6 +12,26 @@ async function up(routes: Parameters<typeof fakePreform>[0]) {
   return { ...f, client: new PreFormClient(makeConfig({ baseUrl: f.url })) };
 }
 
+describe("PreFormClient and slow requests", () => {
+  it("reports a timeout as a timeout and does not treat the server as crashed", async () => {
+    let starts = 0;
+    const client = new PreFormClient(makeConfig({ baseUrl: "http://127.0.0.1:1" }), async () => { starts++; });
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async () => { throw Object.assign(new TypeError("fetch failed"), { cause: { code: "UND_ERR_HEADERS_TIMEOUT" } }); };
+    try {
+      await expect(client.post("/scene/pack-and-cage/", {})).rejects.toThrow(/REQUEST_TIMEOUT.*may still be working/);
+      await expect(client.get("/")).rejects.toThrow(/REQUEST_TIMEOUT/);
+      expect(starts).toBe(1); // no restart was triggered
+      globalThis.fetch = async () => { throw new TypeError("fetch failed"); };
+      await expect(client.get("/")).rejects.toThrow(/CONNECTION_FAILED/);
+      await expect(client.get("/")).rejects.toThrow(/CONNECTION_FAILED/);
+      expect(starts).toBe(2); // a refused connection still does
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+});
+
 describe("PreFormClient", () => {
   it("returns JSON", async () => {
     const { client } = await up({ "GET /": (_r, _b, res) => json(res, 200, { version: "3.62.1" }) });
