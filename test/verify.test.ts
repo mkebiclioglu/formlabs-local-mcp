@@ -33,6 +33,17 @@ describe("pinned Microsoft root", () => {
     expect(isFormlabsSubject("CN=Formlabs Inc.X,O=Formlabs Inc.")).toBe(false);
     expect(isFormlabsSubject("OU=CN=Formlabs Inc.,O=Formlabs Inc.")).toBe(false);
   });
+  it("does not take text inside another field's value for a field", () => {
+    for (const subject of [
+      "CN=Evil LLC,OU=x/CN=Formlabs Inc./O=Formlabs Inc./y,O=Evil LLC", // the other form's separator
+      "CN=Evil LLC,OU=a\\,CN=Formlabs Inc.,L=b\\,O=Formlabs Inc.,O=Evil LLC", // escaped commas
+      'CN=Evil LLC, OU="a, CN=Formlabs Inc., O=Formlabs Inc., b", O=Evil LLC', // a quoted value (PowerShell)
+      "/C=US/OU=a,CN=Formlabs Inc.,O=Formlabs Inc./O=Evil/CN=Evil",
+    ]) {
+      expect(isFormlabsSubject(subject), subject).toBe(false);
+    }
+    expect(isFormlabsSubject('CN=Formlabs Inc., O=Formlabs Inc., OU="R, D"')).toBe(true);
+  });
 });
 
 describe("verifyLinux", () => {
