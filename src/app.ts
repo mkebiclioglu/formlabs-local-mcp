@@ -8,6 +8,8 @@ export interface AppContext {
   config: Config;
   client: PreFormClient;
   backend: Backend;
+  /** The scene this session last created or loaded: what a tool acts on when no scene_id is given. */
+  currentScene: string | undefined;
   log: (line: string) => void;
   close(): Promise<void>;
 }
@@ -21,6 +23,7 @@ export function createApp(config: Config, log: (line: string) => void = (l) => c
     config,
     client,
     backend,
+    currentScene: undefined,
     log,
     async close() {
       await backend.shutdown();

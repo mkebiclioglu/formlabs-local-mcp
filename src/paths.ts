@@ -58,6 +58,10 @@ function check(raw: string, cfg: Config, extensions: string[] | "directory", mus
       `Path must be absolute (got ${JSON.stringify(raw)}). Resolve it against the working directory first; PreFormServer does not accept relative paths.`,
     );
   }
+  if (cfg.platform !== "win32" && raw.includes("\\")) {
+    // Part of a file name here, but a separator to a PreFormServer under Wine: "x\\..\\.ssh\\k.form" would be checked as one name and written somewhere else.
+    throw new PathNotAllowed(`${JSON.stringify(raw)} contains a backslash, which is not allowed in file paths.`);
+  }
   const normalized = path.normalize(expanded);
   if (cfg.platform === "win32" && isWindowsNetworkPath(normalized) && !cfg.allowedPaths.some((r) => isUnder(normalized, r))) {
     // Refused before the filesystem is touched.
@@ -68,15 +72,16 @@ function check(raw: string, cfg: Config, extensions: string[] | "directory", mus
   if (extensions !== "directory" && !extensions.includes(ext)) {
     throw new PathNotAllowed(`${JSON.stringify(raw)} must end in one of: ${extensions.join(", ")}.`);
   }
-  const roots = cfg.allowedPaths.map(realpathOrSelf);
-  const root = roots.find((r) => isUnder(resolved, r));
-  if (root === undefined) {
+  const roots = cfg.allowedPaths.map(realpathOrSelf).filter((r) => isUnder(resolved, r));
+  if (roots.length === 0) {
     throw new PathNotAllowed(
-      `${JSON.stringify(raw)} is outside the allowed directories (${roots.join(", ")}). Set FORMLABS_ALLOWED_PATHS to add more.`,
+      `${JSON.stringify(raw)} is outside the allowed directories (${cfg.allowedPaths.join(", ")}). Set FORMLABS_ALLOWED_PATHS to add more.`,
     );
   }
   if (!cfg.allowHiddenPaths) {
-    const hidden = path.relative(root, resolved).split(path.sep).find((part) => part.startsWith("."));
+    // Hidden parts count below an allowed directory, not inside its own name: allowing ~/.cache/models allows what is in it.
+    const hiddenBelow = (root: string) => path.relative(root, resolved).split(path.sep).find((part) => part.startsWith("."));
+    const hidden = roots.every(hiddenBelow) ? hiddenBelow(roots[0]!) : undefined;
     if (hidden) {
       throw new PathNotAllowed(
         `${JSON.stringify(raw)} passes through a hidden directory or file (${hidden}). Set FORMLABS_ALLOW_HIDDEN_PATHS=1 if that is intentional.`,

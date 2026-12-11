@@ -7,7 +7,8 @@
  * progress while it waits.
  *
  * Conventions:
- * - `scene_id` defaults to "default" so simple flows never track IDs.
+ * - `scene_id` may be left out so simple flows never track IDs: it then means the scene this
+ *   session last created or loaded (see runTool).
  * - Every file path is validated by ./paths.ts before it is forwarded.
  * - Tools are plain objects here (not bound to the SDK) so they can be unit
  *   tested without a transport; ./server.ts registers them.
@@ -19,7 +20,7 @@ import * as z from "zod";
 import type { AppContext } from "./app.js";
 import { isRecord, PreFormError, type Json } from "./client.js";
 import { namesInServerDir } from "./backend.js";
-import { DOWNLOAD_PAGE, adoptInstall, isLoopback, managedInstallDir, type Config } from "./config.js";
+import { DOWNLOAD_PAGE, adoptInstall, isLoopback, managedInstallDir, spawnAllowed, type Config } from "./config.js";
 import { installPreformServer, installedVersion } from "./installer.js";
 import { FORM, FPS, IMAGE, MODEL, STL, inputPath, outputDir, outputPath } from "./paths.js";
 import { machineTypeIds, withUnlistedPrinterTypes } from "./printers.js";
@@ -80,7 +81,32 @@ export async function callTool(app: AppContext, name: string, args: unknown, ctx
   const t = toolByName(name);
   const parsed = t.input.safeParse(args ?? {});
   if (!parsed.success) throw new Error(`Invalid arguments for ${name}: ${parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`);
-  return t.handler(app, parsed.data, ctx);
+  return runTool(app, t, parsed.data, ctx);
+}
+
+/**
+ * Run a tool on validated arguments. A `scene_id` left out arrives as "default", and means the scene
+ * this session last created or loaded. PreFormServer's own "default" is a different thing: an empty
+ * scene for no printer that create_scene never replaces, so a flow that left the id out used to
+ * prepare its models there. Until this session has a scene, "default" still reaches that one.
+ */
+export async function runTool(app: AppContext, t: ToolDef, args: unknown, ctx: ToolCtx): Promise<unknown> {
+  const current = app.currentScene;
+  const implicit = current !== undefined && t.input.shape["scene_id"] === sceneId && isRecord(args) && args["scene_id"] === "default";
+  try {
+    return await t.handler(app, (implicit ? { ...args, scene_id: current } : args) as never, ctx);
+  } catch (err) {
+    if (implicit && err instanceof PreFormError && /no such scene/i.test(err.detail)) {
+      throw new PreFormError(err.status, "SCENE_GONE", `The scene this session was working on (${current}) no longer exists; PreFormServer may have restarted. Call create_scene or load_form again.`, err.body);
+    }
+    throw err;
+  }
+}
+
+/** Make the scene a tool just created or loaded the one later calls act on by default. */
+function setCurrentScene(app: AppContext, scene: unknown): unknown {
+  if (isRecord(scene) && typeof scene["id"] === "string") app.currentScene = scene["id"];
+  return scene;
 }
 
 // ---------------------------------------------------------------------------
@@ -91,8 +117,9 @@ export async function callTool(app: AppContext, name: string, args: unknown, ctx
  * Ids are placed in the request path, so one that could change the path ("../login", "x/print", "a?b")
  * would let a tool reach a different PreFormServer endpoint than the one it is annotated for.
  */
-const pathId = z.string().regex(/^(?!\.{1,2}$)[^/\\?#%]+$/, "must be a plain id without /, \\, ?, # or %");
-const sceneId = pathId.default("default").describe("Scene id; omit for the default scene");
+// Control characters are refused too: URL parsing drops tabs and newlines, which would turn ".\t." into "..".
+const pathId = z.string().regex(/^(?!\.{1,2}$)[^/\\?#%\x00-\x1f\x7f]+$/, "must be a plain id without /, \\, ?, #, % or control characters");
+const sceneId = pathId.default("default").describe("Scene id; omit for the scene create_scene or load_form last returned");
 const models = z.union([z.literal("ALL"), z.array(z.string())]).default("ALL").describe('"ALL" or a list of model ids');
 const xyz = z.object({ x: z.number(), y: z.number(), z: z.number() });
 const orientation = z.record(z.string(), z.unknown()).describe("Euler degrees {x,y,z}, or {z_direction:[..], x_direction:[..]} unit vectors");
@@ -161,7 +188,13 @@ tool({
       credentials_configured: !!cfg.credentials,
       platform: cfg.platform,
       download_page: DOWNLOAD_PAGE,
-      hint: installed ? "Call health_check next." : "PreFormServer is not installed. With the user's permission call install_preform_server.",
+      hint: cfg.remote
+        ? `PreFormServer runs on ${cfg.remote.host} over ssh; "installed" only describes this machine. Call health_check next.`
+        : !spawnAllowed(cfg)
+          ? `This server connects to a PreFormServer already running at ${cfg.baseUrl} and does not start one; "installed" only describes this machine. Call health_check next.`
+          : installed
+            ? "Call health_check next."
+            : "PreFormServer is not installed. With the user's permission call install_preform_server.",
     };
   },
 });
@@ -211,7 +244,7 @@ tool({
 tool({
   name: "create_scene",
   description:
-    "Create a new scene for a printer and material. Returns the scene including its `id`. Provide EITHER machine_type + material_code + layer_thickness_mm OR the absolute path of a .fps print-settings file. Get valid codes from list_printer_types and list_materials; never guess them.",
+    "Create a new scene for a printer and material. Returns the scene including its `id`; later calls act on it unless they name another scene. Provide EITHER machine_type + material_code + layer_thickness_mm OR the absolute path of a .fps print-settings file. Get valid codes from list_printer_types and list_materials; never guess them.",
   annotations: MUTATING,
   input: z.object({
     machine_type: z.string().optional().describe("e.g. FORM-4-0, FS30-1-0"),
@@ -232,7 +265,7 @@ tool({
       payload = body({ machine_type: a.machine_type, material_code: a.material_code, layer_thickness_mm: a.layer_thickness_mm, print_setting: a.print_setting });
     }
     try {
-      return await app.client.post("/scene/", payload);
+      return setCurrentScene(app, await app.client.post("/scene/", payload));
     } catch (err) {
       throw a.fps_file ? err : explainSettings(err, payload);
     }
@@ -279,22 +312,24 @@ tool({
 
 tool({
   name: "delete_scene",
-  description: 'Delete a scene and its models. Deleting "default" resets it to empty.',
+  description: "Delete a scene and its models.",
   annotations: DESTRUCTIVE,
   input: z.object({ scene_id: pathId }),
   async handler(app, { scene_id }) {
-    return (await app.client.delete(`/scene/${scene_id}/`)) ?? { status: "deleted", scene_id };
+    const result = (await app.client.delete(`/scene/${scene_id}/`)) ?? { status: "deleted", scene_id };
+    if (scene_id === app.currentScene) app.currentScene = undefined;
+    return result;
   },
 });
 
 tool({
   name: "load_form",
-  description: "Open an existing .form file as a new scene. `file` must be an absolute path. Returns the scene.",
+  description: "Open an existing .form file as a new scene. `file` must be an absolute path. Returns the scene; later calls act on it unless they name another scene.",
   annotations: MUTATING,
   input: z.object({ file: z.string() }),
   async handler(app, { file }, ctx) {
     const local = inputPath(file, app.config, FORM);
-    return app.client.postAsync("/load-form/", { file: await app.backend.stageInput(local) }, progressFor(ctx, "loading .form"));
+    return setCurrentScene(app, await app.client.postAsync("/load-form/", { file: await app.backend.stageInput(local) }, progressFor(ctx, "loading .form")));
   },
 });
 
@@ -764,17 +799,47 @@ tool({
 
 tool({
   name: "list_materials",
-  description: "List printers with their materials and print settings. Each material setting's `scene_settings` holds the exact machine_type, material_code, print_setting and layer_thickness_mm for create_scene. Pass `machine_type` to keep only one printer family; the full list is large.",
+  description:
+    "List printers with their materials and print settings. Each material setting's `scene_settings` holds the exact machine_type, material_code, print_setting and layer_thickness_mm for create_scene. Pass `machine_type` (from list_printer_types) and, to narrow further, `material` (part of a name or code). With neither you get only an index of material names and codes per printer: the settings of every printer together are too large to return.",
   annotations: READ_ONLY,
-  input: z.object({ machine_type: z.string().optional() }),
-  async handler(app, { machine_type }) {
+  input: z.object({
+    machine_type: z.string().optional().describe("e.g. FORM-4-0"),
+    material: z.string().optional().describe('Keep materials whose name or code contains this, e.g. "black" or "FLGPBK05"'),
+  }),
+  async handler(app, { machine_type, material }) {
     const data = (await app.client.get("/list-materials/")) as Json;
-    const all = withUnlistedPrinterTypes(data);
-    if (!machine_type) return { ...data, printer_types: all };
-    const wanted = machine_type.toUpperCase();
-    return { printer_types: all.filter((p) => machineTypeIds(p).includes(wanted)) };
+    let types = withUnlistedPrinterTypes(data);
+    if (machine_type) {
+      const wanted = machine_type.toUpperCase();
+      types = types.filter((p) => machineTypeIds(p).includes(wanted));
+    }
+    if (material) {
+      const wanted = material.toLowerCase();
+      const matches = (m: Json) => [m["label"], ...materialCodes(m)].some((x) => String(x).toLowerCase().includes(wanted));
+      types = types.map((p) => ({ ...p, materials: materialsOf(p).filter(matches) })).filter((p) => p.materials.length > 0);
+    }
+    if (machine_type || material) return { printer_types: types };
+    return {
+      printer_types: types.map((p) => ({
+        label: p["label"],
+        machine_types: p["supported_machine_type_ids"] ?? [],
+        materials: materialsOf(p).map((m) => ({ label: m["label"], material_codes: materialCodes(m) })),
+      })),
+      note: "Index only. Call list_materials with machine_type (and optionally material) for the scene_settings create_scene needs.",
+    };
   },
 });
+
+function materialsOf(printerType: Json): Json[] {
+  return Array.isArray(printerType["materials"]) ? printerType["materials"].filter(isRecord) : [];
+}
+
+/** The material codes a material's settings use (normally one). */
+function materialCodes(material: Json): string[] {
+  const settings = Array.isArray(material["material_settings"]) ? material["material_settings"].filter(isRecord) : [];
+  const codes = settings.map((s) => (isRecord(s["scene_settings"]) ? s["scene_settings"]["material_code"] : undefined));
+  return [...new Set(codes.filter((c): c is string => typeof c === "string"))];
+}
 
 tool({
   name: "list_printer_types",

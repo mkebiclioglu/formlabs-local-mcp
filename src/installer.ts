@@ -140,8 +140,8 @@ export function parseDownloadsPage(html: string): Release[] {
       byVersion.set(version, release);
     }
     if (!release) continue;
-    // 0.9.x rows link a versioned doc page; from 1.0.0 the link is the shared API reference and the version is the link text.
-    const api = /formlabs-local-api-v(\d+\.\d+\.\d+)\.html/.exec(row) ?? />\s*(\d+\.\d+\.\d+) [Dd]ocumentation\s*</.exec(row);
+    // 0.9.x rows link a versioned doc page; from 1.0.0 the version is the link text, with a pre-release tag since 3.66.0 ("1.0.0-alpha.2 documentation").
+    const api = /formlabs-local-api-v(\d+\.\d+\.\d+)\.html/.exec(row) ?? />\s*(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?) [Dd]ocumentation\s*</.exec(row);
     if (api?.[1] && !release.apiVersion) release.apiVersion = api[1];
     const date = />\s*([A-Z][a-z]+ \d{1,2}, \d{4})\s*</.exec(row);
     if (date?.[1] && !release.date) release.date = date[1];
@@ -335,13 +335,17 @@ const defaultOsslsigncode: OsslsigncodeRunner = async (args) => {
  */
 export async function verifyLinux(exeDir: string, cfg: Config, osslsigncode: OsslsigncodeRunner = defaultOsslsigncode): Promise<void> {
   const exe = path.join(exeDir, "PreFormServer.exe");
-  let output = "";
+  const root = checkPinnedRoot();
+  let output: string;
   try {
-    const root = checkPinnedRoot();
     const r = await osslsigncode(["verify", "-in", exe, "-CAfile", root, "-TSA-CAfile", root]);
     output = `${r.stdout}\n${r.stderr}`;
   } catch (err) {
-    output = (err as Error).message;
+    // The check could not be made at all. That, and nothing else, is what PREFORM_INSTALL_UNVERIFIED accepts.
+    if (cfg.installUnverified) return;
+    throw new Error(
+      `Cannot verify PreFormServer.exe on Linux (${(err as Error).message}). Install osslsigncode (apt/dnf/brew), or set PREFORM_INSTALL_UNVERIFIED=1 to accept the download on the strength of HTTPS to downloads.formlabs.com alone.`,
+    );
   }
   // Older osslsigncode releases (Ubuntu ships 2.7) do not print the trailing "Succeeded" line.
   const ok =
@@ -350,11 +354,8 @@ export async function verifyLinux(exeDir: string, cfg: Config, osslsigncode: Oss
     !/^Timestamp Server Signature verification: failed$/m.test(output) &&
     outputHasFormlabsSubject(output);
   if (ok) return;
-  if (cfg.installUnverified) return;
-  const detail = output.trim().split("\n").filter((l) => /verification|Error|error|Failed|not installed|fingerprint/.test(l)).slice(-4).join(" | ");
-  throw new Error(
-    `Cannot verify PreFormServer.exe on Linux (osslsigncode: ${detail || "no output"}). Install osslsigncode (apt/dnf/brew), or set PREFORM_INSTALL_UNVERIFIED=1 to accept the download on the strength of HTTPS to downloads.formlabs.com alone.`,
-  );
+  const detail = output.trim().split("\n").filter((l) => /verification|Error|error|Failed|fingerprint/.test(l)).slice(-4).join(" | ");
+  throw new Error(`Refusing to install: PreFormServer.exe failed the Authenticode check, or is not signed by Formlabs Inc. (osslsigncode: ${detail || "no output"}).`);
 }
 
 function defaultVerify(bundle: string, cfg: Config): Promise<void> {
@@ -404,8 +405,18 @@ export async function installPreformServer(cfg: Config, opts: InstallOptions = {
 
     const finalBundle = cfg.platform === "darwin" ? path.join(installDir, "PreFormServer.app") : path.join(installDir, "PreFormServer");
     await opts.beforeReplace?.();
-    rmSync(finalBundle, { recursive: true, force: true });
-    renameSync(bundle, finalBundle);
+    // The old install is moved aside, not deleted first: if a file in it is still in use (Windows), the move fails and nothing is lost.
+    const previous = `${finalBundle}.previous`;
+    rmSync(previous, { recursive: true, force: true });
+    const hadPrevious = existsSync(finalBundle);
+    if (hadPrevious) renameSync(finalBundle, previous);
+    try {
+      renameSync(bundle, finalBundle);
+    } catch (err) {
+      if (hadPrevious) renameSync(previous, finalBundle);
+      throw err;
+    }
+    rmSync(previous, { recursive: true, force: true });
     const meta: InstallMeta = { version: release.version, sourceUrl: url, installedAt: new Date().toISOString(), platform: cfg.platform };
     if (release.apiVersion) meta.apiVersion = release.apiVersion;
     writeFileSync(path.join(installDir, "install.json"), JSON.stringify(meta, null, 2));

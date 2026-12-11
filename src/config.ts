@@ -81,10 +81,13 @@ export interface LoadOptions {
   findServer?: (host: Host) => string | undefined;
 }
 
+/** An on/off setting. Anything that is not clearly one or the other is an error: several of these switch a safety check off. */
 function envBool(env: Env, name: string, fallback: boolean): boolean {
-  const raw = env[name];
-  if (raw === undefined || raw === "") return fallback;
-  return !["0", "false", "no", "off"].includes(raw.trim().toLowerCase());
+  const raw = (env[name] ?? "").trim().toLowerCase();
+  if (raw === "") return fallback;
+  if (["1", "true", "yes", "on"].includes(raw)) return true;
+  if (["0", "false", "no", "off"].includes(raw)) return false;
+  throw new Error(`${name} must be 1 or 0 (true/false, yes/no, on/off also work), got ${JSON.stringify(env[name])}`);
 }
 
 function envNum(env: Env, name: string, fallback: number): number {
@@ -108,6 +111,19 @@ export function adoptInstall(cfg: Config, executable: string): void {
   if (cfg.env["PREFORM_SERVER_PATH"]) return;
   cfg.preformServerPath = executable;
   cfg.spawn = spawnAllowed(cfg);
+  Object.assign(cfg, launchSettings(cfg)); // on Linux the new .exe needs the Wine launcher and Z: paths
+}
+
+/** How PreFormServer is started and how it sees file paths; both follow from which executable is used and whether we start it. */
+function launchSettings({ env, platform, preformServerPath, spawn }: Pick<Config, "env" | "platform" | "preformServerPath" | "spawn">): Pick<Config, "launcher" | "pathStyle"> {
+  let launcher: string[] = [];
+  if (env["PREFORM_LAUNCHER"]) launcher = env["PREFORM_LAUNCHER"].split(/\s+/).filter(Boolean);
+  else if (platform === "linux" && preformServerPath?.toLowerCase().endsWith(".exe")) launcher = ["wine"];
+
+  const style = (env["PREFORM_SERVER_PATH_STYLE"] ?? "auto").trim().toLowerCase();
+  if (style === "wine" || style === "native") return { launcher, pathStyle: style };
+  if (style === "auto" || style === "") return { launcher, pathStyle: spawn && usesWine(launcher) ? "wine" : "native" };
+  throw new Error(`PREFORM_SERVER_PATH_STYLE must be auto, native or wine, got ${JSON.stringify(env["PREFORM_SERVER_PATH_STYLE"])}`);
 }
 
 export function expandHome(p: string, home: string): string {
@@ -235,18 +251,9 @@ export function loadConfig(opts: LoadOptions = {}): Config {
 
   const explicitPath = env["PREFORM_SERVER_PATH"];
   const preformServerPath = explicitPath ? expandHome(explicitPath, home) : findServer({ platform, home, env });
-  const spawn = preformServerPath !== undefined && spawnAllowed({ env, remote });
+  const spawn = spawnAllowed({ env, remote }) && preformServerPath !== undefined;
 
-  const launcherRaw = env["PREFORM_LAUNCHER"];
-  let launcher: string[] = [];
-  if (launcherRaw) launcher = launcherRaw.split(/\s+/).filter(Boolean);
-  else if (platform === "linux" && preformServerPath?.toLowerCase().endsWith(".exe")) launcher = ["wine"];
-
-  const styleRaw = (env["PREFORM_SERVER_PATH_STYLE"] ?? "auto").trim().toLowerCase();
-  let pathStyle: PathStyle;
-  if (styleRaw === "wine" || styleRaw === "native") pathStyle = styleRaw;
-  else if (styleRaw === "auto" || styleRaw === "") pathStyle = spawn && usesWine(launcher) ? "wine" : "native";
-  else throw new Error(`PREFORM_SERVER_PATH_STYLE must be auto, native or wine, got ${JSON.stringify(env["PREFORM_SERVER_PATH_STYLE"])}`);
+  const { launcher, pathStyle } = launchSettings({ env, platform, preformServerPath, spawn });
   const pathMap = parsePathMap(env["PREFORM_PATH_MAP"], home);
 
   const sep = platform === "win32" ? ";" : ":";

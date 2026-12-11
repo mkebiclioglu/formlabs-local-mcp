@@ -74,6 +74,11 @@ If you already have `PreFormServer.app` in `/Applications`, it is picked up as i
 | Materials | `list_printer_types`, `list_materials` |
 | Account | `login`, `logout`, `get_user` |
 
+Every scene tool takes an optional `scene_id`. Without one it acts on the scene `create_scene`
+or `load_form` last returned in this session, so a simple flow never has to pass ids.
+`list_materials` returns full print settings only for a `machine_type` or `material` filter;
+unfiltered it returns an index of material names and codes.
+
 Tools carry MCP annotations (`readOnlyHint`, `destructiveHint`) so clients can ask
 before `print_to_printer`, `save_form`, `install_preform_server` or any delete. Annotations
 are hints the client may ignore; to take a tool away for real, use `FORMLABS_TOOLS`,
@@ -117,6 +122,7 @@ server entry (or in the `env` block of `~/.claude/settings.json` for Claude Code
 | `PREFORM_SPAWN` | `1` | `0` never starts PreFormServer, only connects. |
 | `PREFORM_STARTUP_TIMEOUT` | `120` | Seconds to wait for PreFormServer to come up. |
 | `PREFORM_POLL_TIMEOUT` | `600` | Longest one operation (supports, packing, upload) may take. |
+| `PREFORM_POLL_INTERVAL` | `1` | Seconds between progress checks on a running operation. |
 | `PREFORM_TELEMETRY` | `0` | PreFormServer telemetry is off when spawned; `1` allows it. |
 | `PREFORM_LAUNCHER` | `wine` on Linux | Command prefix used to start PreFormServer, e.g. `xvfb-run -a wine`. |
 | `PREFORM_SERVER_PATH_STYLE` | `auto` | `wine` writes file paths as Wine's `Z:/...` view of this host; `native` sends them as-is. Auto: `wine` when this server starts PreFormServer through Wine. |
@@ -130,9 +136,13 @@ server entry (or in the `env` block of `~/.claude/settings.json` for Claude Code
 | `FORMLABS_ALLOW_REMOTE_LOGIN` | `0` | Permit `login` against a non-loopback `PREFORM_SERVER_URL`. |
 | `PREFORM_REMOTE_HOST` | unset | Run PreFormServer on another machine over ssh (see below). |
 | `PREFORM_REMOTE_PORT` | `22` | ssh port for the remote host. |
+| `PREFORM_REMOTE_SERVER_PORT` | `44388` | Port PreFormServer listens on at the remote host. |
 | `PREFORM_REMOTE_SERVER_PATH` | well-known paths | PreFormServer executable on the remote host. |
 | `PREFORM_REMOTE_SPAWN` | `1` | `0` only tunnels to a PreFormServer already running remotely. |
-| `PREFORM_INSTALL_UNVERIFIED` | `0` | Linux only: accept a download whose Authenticode signature cannot be checked (install `osslsigncode` instead). |
+| `PREFORM_INSTALL_UNVERIFIED` | `0` | Linux only: accept a download whose Authenticode signature cannot be checked because `osslsigncode` is missing (better: install it). A signature that was checked and failed is always refused. |
+
+On/off settings take `1` or `0` (`true`/`false`, `yes`/`no`, `on`/`off` also work). Any
+other value stops the server instead of being guessed at.
 
 ## Linux
 
@@ -177,8 +187,9 @@ PreFormServer on the remote machine, so it stops when the MCP server does. Input
 files are copied over with `scp` into a per-session staging folder under the remote
 user's home; `.form` files and screenshots are copied back. The remote host needs
 PreFormServer installed (run `install-preform` there) and a POSIX shell over ssh
-(macOS, Linux). For a Windows remote host set `PREFORM_REMOTE_SPAWN=0` and start
-PreFormServer yourself.
+(macOS, Linux): starting PreFormServer and copying files both use it. A Windows
+remote host is not supported; with `PREFORM_REMOTE_SPAWN=0` and a PreFormServer you
+started there, only the tools that move no files work.
 
 ## Security
 

@@ -82,6 +82,7 @@ export class RemoteBackend implements Backend {
   /** Checked once here, so every ssh and scp call below can place it after `--` as it is. */
   private readonly host: string;
   private session: ChildProcess | undefined;
+  private starting: Promise<void> | undefined;
   private stagingDir: string | undefined;
   /** Remote path -> the local input uploaded there. Staged names are base names, so files from two folders can share one. */
   private readonly staged = new Map<string, { local: string; mtimeMs: number }>();
@@ -98,8 +99,16 @@ export class RemoteBackend implements Backend {
     this.env = opts.env ?? process.env;
   }
 
-  async ensureRunning(): Promise<void> {
+  /** One start at a time, so a second caller arriving mid-start waits for it. */
+  ensureRunning(): Promise<void> {
+    return (this.starting ??= this.start().finally(() => {
+      this.starting = undefined;
+    }));
+  }
+
+  private async start(): Promise<void> {
     if (isRunning(this.session)) return;
+    const host = this.remote.host;
     const remotePort = this.remote.remotePort ?? DEFAULT_PORT;
     const spec: TunnelSpec = { localPort: this.opts.localPort, remotePort };
     if (this.remote.spawn) spec.command = remoteStartSnippet(remotePort, this.remote.serverPath, this.cfg.telemetry);
@@ -107,36 +116,40 @@ export class RemoteBackend implements Backend {
     this.log(`[remote] ssh ${args.join(" ")}`);
     const proc = spawn("ssh", args, { env: this.env, stdio: ["ignore", "pipe", "pipe"], ...TOOL_CWD });
     this.session = proc;
-    if (this.remote.spawn) {
-      await new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error(`Remote PreFormServer on ${this.remote.host} did not become ready within ${this.cfg.startupTimeoutMs / 1000}s`)), this.cfg.startupTimeoutMs);
-        const onLine = (line: string) => {
-          this.log(`[remote] ${line}`);
-          if (line.includes(READY_TOKEN)) {
-            clearTimeout(timer);
-            resolve();
-          }
-          if (line.includes("NO_PREFORMSERVER")) {
-            clearTimeout(timer);
-            reject(new Error(`No PreFormServer found on ${this.remote.host}. Install it there (npx -y formlabs-local-mcp install-preform) or set PREFORM_REMOTE_SERVER_PATH.`));
-          }
-        };
-        createInterface({ input: proc.stdout! }).on("line", onLine);
-        createInterface({ input: proc.stderr! }).on("line", onLine);
-        proc.once("error", (e) => {
-          clearTimeout(timer);
-          reject(new Error(`Could not run ssh: ${e.message}`));
+
+    // Watched in both modes: an ssh that cannot start or exits early must fail this call, not crash the process or look like a slow server.
+    let ready = () => {};
+    let missing = () => {};
+    const becameReady = new Promise<void>((resolve) => (ready = resolve));
+    const failed = new Promise<never>((_, reject) => {
+      proc.once("error", (e) => reject(new Error(`Could not run ssh: ${e.message}`)));
+      proc.once("exit", (code) => reject(new Error(`ssh to ${host} exited with code ${code} (check keys, host key, and that PreFormServer's port is free)`)));
+      missing = () => reject(new Error(`No PreFormServer found on ${host}. Install it there (npx -y formlabs-local-mcp install-preform) or set PREFORM_REMOTE_SERVER_PATH.`));
+    });
+    failed.catch(() => {}); // the session also ends at shutdown, when nobody is waiting on this
+    const onLine = (line: string) => {
+      this.log(`[remote] ${line}`);
+      if (line.includes(READY_TOKEN)) ready();
+      if (line.includes("NO_PREFORMSERVER")) missing();
+    };
+    createInterface({ input: proc.stdout! }).on("line", onLine);
+    createInterface({ input: proc.stderr! }).on("line", onLine);
+
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      if (this.remote.spawn) {
+        const timedOut = new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error(`Remote PreFormServer on ${host} did not become ready within ${this.cfg.startupTimeoutMs / 1000}s`)), this.cfg.startupTimeoutMs);
         });
-        proc.once("exit", (code) => {
-          clearTimeout(timer);
-          reject(new Error(`ssh to ${this.remote.host} exited with code ${code} (check keys, host key, and that PreFormServer's port is free)`));
-        });
-      }).catch(async (err) => {
-        await this.shutdown();
-        throw err;
-      });
+        await Promise.race([becameReady, failed, timedOut]);
+      }
+      await Promise.race([waitUntilReachable(this.cfg.baseUrl, 30_000), failed]);
+    } catch (err) {
+      await this.shutdown();
+      throw err;
+    } finally {
+      clearTimeout(timer);
     }
-    await waitUntilReachable(this.cfg.baseUrl, 30_000);
   }
 
   private async ssh(command: string): Promise<string> {

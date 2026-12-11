@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readFileSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
+import { readFileSync, readdirSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { chooseRelease, download, installPreformServer, parseDownloadsPage, validateDownloadUrl } from "../src/installer.js";
 import { fakePreform, makeConfig, makeZip, tmp } from "./helpers.js";
@@ -45,6 +45,15 @@ describe("parseDownloadsPage", () => {
     const r = parseDownloadsPage(evil);
     expect(r.some((x) => x.version === "9.9.9")).toBe(false);
     expect(r[0]!.urls.mac).toBeUndefined();
+  });
+});
+
+describe("parseDownloadsPage, API version labels", () => {
+  const row = (label: string) => `<tr><td><a href="https://developer.formlabs.com/api-reference/">${label}</a></td><td>3.66.0</td><td>December 10, 2026</td>
+    <td><a href="https://downloads.formlabs.com/PreFormServer/Release/3.66.0/PreForm_Server_win_3.66.0_release_releaser_1_2.zip">Windows</a></td></tr>`;
+  it("reads plain and pre-release versions from the documentation link", () => {
+    expect(parseDownloadsPage(row("1.0.5 Documentation"))[0]).toMatchObject({ version: "3.66.0", apiVersion: "1.0.5", date: "December 10, 2026" });
+    expect(parseDownloadsPage(row("1.0.0-alpha.2 documentation"))[0]!.apiVersion).toBe("1.0.0-alpha.2");
   });
 });
 
@@ -162,6 +171,29 @@ describe("installPreformServer", () => {
         extract: "node",
         log: () => {},
       })).rejects.toThrow(/too large/i);
+    } finally {
+      f.server.close();
+    }
+  });
+
+  it("replaces an existing install and leaves no copy of the old one behind", async () => {
+    const zip = makeZip([{ name: "PreFormServer/PreFormServer.app/Contents/MacOS/PreFormServer", data: "new" }]);
+    const f = await fakePreform({
+      "GET /page": (_r, _b, res) => { res.writeHead(200); res.end(fixture); },
+      "GET /PreFormServer/Release/3.63.0/PreForm_Server_mac_3.63.0_release_releaser_651_156560.zip": (_r, _b, res) => { res.writeHead(200, { "content-length": String(zip.length) }); res.end(zip); },
+    });
+    try {
+      const home = tmp();
+      const dir = join(home, "Library", "Application Support", "formlabs-local-mcp");
+      mkdirSync(join(dir, "PreFormServer.app", "Contents", "MacOS"), { recursive: true });
+      writeFileSync(join(dir, "PreFormServer.app", "Contents", "MacOS", "PreFormServer"), "old");
+      writeFileSync(join(dir, "PreFormServer.app", "Contents", "leftover.txt"), "old");
+      writeFileSync(join(dir, "install.json"), JSON.stringify({ version: "3.62.0" }));
+      const r = await installPreformServer(makeConfig({ home, platform: "darwin" }), { downloadsPageUrl: `${f.url}/page`, arch: "x64", rewriteUrl: (u) => u.replace("https://downloads.formlabs.com", f.url), verify: async () => {}, extract: "node", log: () => {} });
+      expect(r.status).toBe("installed");
+      expect(readFileSync(r.executable, "utf8")).toBe("new");
+      expect(existsSync(join(dir, "PreFormServer.app", "Contents", "leftover.txt"))).toBe(false);
+      expect(readdirSync(dir).sort()).toEqual(["PreFormServer.app", "install.json"]);
     } finally {
       f.server.close();
     }

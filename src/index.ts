@@ -10,7 +10,8 @@
 
 import { existsSync } from "node:fs";
 import { createApp } from "./app.js";
-import { loadConfig } from "./config.js";
+import { isReachable } from "./backend.js";
+import { loadConfig, spawnAllowed } from "./config.js";
 import { fetchReleases, installedVersion, installPreformServer, chooseRelease } from "./installer.js";
 import { serve, VERSION } from "./server.js";
 import { enabledTools, tools } from "./tools.js";
@@ -55,9 +56,17 @@ async function doctor(): Promise<number> {
   const exe = cfg.preformServerPath;
   const installed = !!exe && existsSync(exe);
   const version = await installedVersion(exe, cfg);
+  // Remote mode, PREFORM_SERVER_URL or PREFORM_SPAWN off: PreFormServer runs elsewhere and is not ours to install or start.
+  const external = !spawnAllowed(cfg);
+  let ok = installed || external;
   console.log(`formlabs-local-mcp ${VERSION} on ${cfg.platform}`);
-  console.log(`PreFormServer: ${installed ? `installed at ${exe} (version ${version ?? "unknown"})` : "NOT INSTALLED"}`);
+  console.log(`PreFormServer: ${installed ? `installed at ${exe} (version ${version ?? "unknown"})` : external ? "not installed on this machine (not needed in this mode)" : "NOT INSTALLED"}`);
   console.log(`Mode: ${cfg.remote ? `remote via ssh ${cfg.remote.host}` : cfg.spawn ? "local, started on demand" : `connect to ${cfg.baseUrl}`}`);
+  if (external && !cfg.remote) {
+    const answering = await isReachable(cfg.baseUrl);
+    console.log(`PreFormServer at ${cfg.baseUrl}: ${answering ? "answering" : "NOT ANSWERING (start it, or check PREFORM_SERVER_URL / PREFORM_SERVER_PORT)"}`);
+    ok &&= answering;
+  }
   console.log(`Allowed paths: ${cfg.allowedPaths.join(", ")}`);
   const mapped = cfg.pathMap.map((m) => `${m.local} -> ${m.remote}`);
   console.log(`File paths: ${cfg.pathStyle === "wine" ? "rewritten to Wine's Z: drive" : "sent as-is"}${mapped.length ? `; mapped: ${mapped.join(", ")}` : ""}`);
@@ -71,12 +80,12 @@ async function doctor(): Promise<number> {
   console.log(`Formlabs account: ${cfg.credentials ? "configured" : "not configured (only needed for remote printing)"}`);
   try {
     const { release } = chooseRelease(await fetchReleases(), cfg.platform);
-    const note = version === release.version ? "up to date" : installed ? `update available: run formlabs-local-mcp install-preform` : "run: formlabs-local-mcp install-preform";
+    const note = version === release.version ? "up to date" : installed ? `update available: run formlabs-local-mcp install-preform` : external ? "install it where PreFormServer runs" : "run: formlabs-local-mcp install-preform";
     console.log(`Latest PreFormServer: ${release.version} (API ${release.apiVersion ?? "?"}, ${release.date ?? "?"}) - ${note}`);
   } catch (err) {
     console.log(`Latest PreFormServer: could not check (${(err as Error).message})`);
   }
-  return installed ? 0 : 1;
+  return ok ? 0 : 1;
 }
 
 export async function main(argv = process.argv.slice(2)): Promise<void> {
