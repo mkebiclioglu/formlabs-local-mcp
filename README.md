@@ -1,55 +1,64 @@
 # formlabs-local-mcp
 
-An [MCP](https://modelcontextprotocol.io) server for the Formlabs Local API. It lets
-Claude Code, Claude Desktop, Cursor and any other MCP client drive PreForm from a
-chat prompt:
+Connect Claude Code, Claude Desktop, Cursor or another [MCP](https://modelcontextprotocol.io) client to the Formlabs Local API. Use PreForm to orient a model, add supports, estimate print time and save a `.form` file. You can try the full preparation workflow without a printer.
 
-> "Import `~/parts/bracket.stl`, orient and support it for the Form 4 in Black V5,
-> estimate the print time, then save it as `~/jobs/bracket.form`."
+[Interactive demo](https://mkebiclioglu.github.io/formlabs-claude-skills/) · [Client guide](https://mkebiclioglu.github.io/formlabs-claude-skills/docs.html) · [npm package](https://www.npmjs.com/package/formlabs-local-mcp)
 
-**See it work:** https://mkebiclioglu.github.io/formlabs-claude-skills/ (a downloaded bracket to a validated Form 4 job in one prompt; spin the result, compare materials)
+## Choose a setup
 
-**Docs and the Claude Code plugin:** https://mkebiclioglu.github.io/formlabs-claude-skills/docs.html
+- **Claude Code with guided workflows** — Install the [Formlabs plugin](https://github.com/mkebiclioglu/formlabs-claude-skills). It includes this server and adds setup, prep and print commands. Skip the separate registration below.
+- **Standalone MCP server** — Use the steps below for a client that supports local stdio servers.
+- **Linux or a remote machine** — Read the [Linux instructions](#linux) for Docker, Wine and SSH options.
 
-[![A bracket oriented and supported for the Form 4](https://mkebiclioglu.github.io/formlabs-claude-skills/demo/x-end-idler.png)](https://mkebiclioglu.github.io/formlabs-claude-skills/)
+## Install the standalone server
 
-## Install
+You’ll need Node.js 20 or later and access to PreFormServer, the headless version of PreForm. The MCP client launches the Node.js process. PreFormServer handles the model files.
 
-Needs Node.js 20 or newer. Nothing else. Published on npm as
-[`formlabs-local-mcp`](https://www.npmjs.com/package/formlabs-local-mcp) with build
-provenance. Pin the version you tested with:
+### 1. Check PreFormServer
 
 ```bash
-claude mcp add --scope user formlabs -- npx -y formlabs-local-mcp@1.1.3
+npx -y formlabs-local-mcp@1.1.3 doctor
 ```
 
-Using Claude Code? The [plugin](https://mkebiclioglu.github.io/formlabs-claude-skills/)
-installs this server plus print-prep skills in one line, so you do not need the
-command above.
+On a Mac, the server detects `/Applications/PreFormServer.app`. If you need a local installation, the following command downloads PreFormServer from Formlabs, checks the signature and installs it in your user directory.
 
-For other MCP clients, put the same command in their config:
+```bash
+npx -y formlabs-local-mcp@1.1.3 install-preform
+```
+
+### 2. Register one client
+
+For Claude Code, run this command in a terminal.
+
+```bash
+claude mcp add --scope user --env FORMLABS_TOOLS=prep --transport stdio formlabs -- npx -y formlabs-local-mcp@1.1.3
+```
+
+For a client that uses `mcpServers`, merge the `formlabs` entry into its configuration.
 
 ```json
 {
   "mcpServers": {
     "formlabs": {
       "command": "npx",
-      "args": ["-y", "formlabs-local-mcp@1.1.3"]
+      "args": ["-y", "formlabs-local-mcp@1.1.3"],
+      "env": { "FORMLABS_TOOLS": "prep" }
     }
   }
 }
 ```
 
-Then ask Claude to run `health_check`. If PreFormServer (Formlabs' headless PreForm)
-is not installed yet, the server says so and offers the `install_preform_server`
-tool, which downloads the current release from Formlabs, verifies Formlabs' code
-signature, and installs it into a folder you own. From a shell the same thing is:
+Both examples start in **prep mode**, which removes the printer upload and account login/logout tools. The default without this setting is `all`. See [Security](#security) before enabling uploads.
 
-```bash
-npx -y formlabs-local-mcp@1.1.3 install-preform
-```
+### 3. Save a job
 
-If you already have `PreFormServer.app` in `/Applications`, it is picked up as is.
+Restart the client and ask it to call `health_check`. Look for the PreFormServer version. Then try this with an existing model under your home directory. Substitute your own absolute path.
+
+> Import `/Users/me/parts/bracket.stl` for a Form 4 in Black V5. Orient the part, add supports and lay it out. Report validation warnings and the estimated print time. Save `bracket.form` and a PNG preview next to the STL.
+
+Open the saved job in PreForm to review the supports. If a path is rejected, check `FORMLABS_ALLOWED_PATHS` and avoid hidden directories. If the service is unreachable, run `doctor` again and check the executable, host and port in [Configuration](#configuration).
+
+[![A bracket oriented and supported for the Form 4](https://mkebiclioglu.github.io/formlabs-claude-skills/demo/x-end-idler.png)](https://mkebiclioglu.github.io/formlabs-claude-skills/)
 
 ## Commands
 
@@ -74,45 +83,24 @@ If you already have `PreFormServer.app` in `/Applications`, it is picked up as i
 | Materials | `list_printer_types`, `list_materials` |
 | Account | `login`, `logout`, `get_user` |
 
-Every scene tool takes an optional `scene_id`. Without one it acts on the scene `create_scene`
-or `load_form` last returned in this session, so a simple flow never has to pass ids.
-`list_materials` returns full print settings only for a `machine_type` or `material` filter;
-unfiltered it returns an index of material names and codes.
+### Working with scenes
 
-Tools carry MCP annotations (`readOnlyHint`, `destructiveHint`) so clients can ask
-before `print_to_printer`, `save_form`, `install_preform_server` or any delete. Annotations
-are hints the client may ignore; to take a tool away for real, use `FORMLABS_TOOLS`,
-`FORMLABS_DISABLED_TOOLS` or `FORMLABS_ALLOWED_PRINTERS` (see [Security](#security)).
+`create_scene` and `load_form` set the active scene for the session. Pass `scene_id` explicitly when switching between jobs. Filter `list_materials` by `machine_type` or `material` to get full print settings. Without a filter it returns a list of names and codes.
 
-Orientation, supports, layout and packing are PreForm's own algorithms, run by
-PreFormServer; the model picks which ones to call and with what settings, and does not
-generate geometry. `get_print_validation`, `get_interferences` and `detect_supportedness`
-report what PreForm would flag. Open the saved `.form` in PreForm before printing a part
-that matters.
+PreFormServer runs the geometry algorithms. The model chooses the tools and settings. Review `get_print_validation`, `get_interferences` and `detect_supportedness` before printing.
 
-Fuse X1 (`machine_type` `FUSX-1-0`, `material_code` `FLP12G01`, 0.11 mm): PreFormServer 3.65
-lists it in `list-materials`. PreFormServer 3.63 prepared jobs for it but left the family out, so
-on those releases `list_printer_types` and `list_materials` add it with an `unlisted` note.
+To rehearse an upload, enable `FORMLABS_TOOLS=all` and set `FORMLABS_ALLOWED_PRINTERS=Form 4`. Restart the client and verify the device has `connection_type: VIRTUAL` in `list_devices`. Use that virtual destination for `print_to_printer`. MCP annotations are hints to the client. The server enforces the tool and printer lists.
 
-`export_models` and `send_models_to_scene` use the Local API 1.0 routes (`/v1/scene/model/export/`,
-`/v1/scene/model/send-to-scene/`) and need PreFormServer 3.65.0 or later. `export_models` gets
-the mesh back out of a .form file (without supports); `send_models_to_scene` is PreForm's
-Send to Build.
+### Version compatibility
 
-No printer yet? PreFormServer ships a built-in virtual printer for every model
-(`list_devices` shows them with `connection_type: VIRTUAL`), and
-`print_to_printer` with `"Form 4"` runs the whole job upload against one, so a
-pipeline can be rehearsed end to end before hardware arrives. The integration
-tests do exactly that on macOS, Windows and Linux.
-Tracks Formlabs Local API **1.0.0-alpha.2** (PreFormServer 3.66.0). The installer picks the Apple Silicon
-build on arm64 Macs and the Intel build elsewhere, falling back to Intel for releases that only ship it.
-A daily workflow opens a pull request when Formlabs ships a newer PreFormServer; one that only
-updates the tracked version merges itself once the integration tests pass against the new release.
+- This release tracks Formlabs Local API **1.0.0-alpha.2** (PreFormServer 3.66.0).
+- `export_models` and `send_models_to_scene` require 3.65.0 or later. The first exports meshes without supports. The second implements Send to Build.
+- On 3.63, the server adds the missing Fuse X1 listing with an `unlisted` note. Version 3.65 lists it directly (`FUSX-1-0`, `FLP12G01`, 0.11 mm).
+- The installer selects the Apple Silicon build on arm64 Macs when available and falls back to Intel for older releases.
 
 ## Configuration
 
-None needed in the common case. Everything is an environment variable on the MCP
-server entry (or in the `env` block of `~/.claude/settings.json` for Claude Code).
+Set environment variables on the MCP server entry. Restart the client after changing them.
 
 | Variable | Default | Purpose |
 |---|---|---|
@@ -161,7 +149,7 @@ PREFORM_PATH_MAP=/home/me/preform-linux/jobs=Z:/jobs
 ```
 
 Files under the mapped directory are sent as `Z:/jobs/...`, which is how PreFormServer
-inside the container sees them; everything else works exactly as on macOS.
+inside the container sees them; keep both input and output files inside that directory.
 
 **Wine on this machine.** `install-preform` fetches the Windows build and verifies its
 Authenticode signature with `osslsigncode`; the server then starts it through `wine`
@@ -175,7 +163,7 @@ printer discovery by mDNS does not work under Wine; pass a printer's IP to
 [CI job](https://github.com/mkebiclioglu/formlabs-local-mcp/actions/workflows/integration.yml)
 runs the smoke test this way.
 
-**Remote mode.** Run PreFormServer on any Mac or Windows box on your network and let
+**Remote mode.** Run PreFormServer on a Mac or Linux host and let
 the MCP server on Linux drive it over ssh:
 
 ```
@@ -200,8 +188,7 @@ files as you. This server keeps that surface small:
   started it. It opens no port; the only port involved is PreFormServer's (see the end
   of this section).
 - **Only the tools you allow.** `FORMLABS_TOOLS=prep` removes `print_to_printer`,
-  `login` and `logout`, so an agent can prepare and save jobs but cannot reach a
-  printer; `FORMLABS_TOOLS=read` leaves only read-only tools. `FORMLABS_DISABLED_TOOLS`
+  `login` and `logout`, so an agent can prepare and save jobs but cannot upload a job; `FORMLABS_TOOLS=read` leaves only read-only tools. `FORMLABS_DISABLED_TOOLS`
   removes more by name, and `FORMLABS_ALLOWED_PRINTERS` limits `print_to_printer` to
   named printers (`Form 4` alone means the built-in virtual printer only). Removed
   tools are never registered, so no client or prompt can call them. Prompt-level
@@ -224,8 +211,7 @@ files as you. This server keeps that surface small:
 - **Credentials stay out of the chat.** `login` takes no arguments; it reads
   `FORMLABS_USERNAME` / `FORMLABS_PASSWORD` from the environment and never returns
   tokens to the model. It refuses non-loopback servers unless you opt in.
-- **Short-lived server.** PreFormServer runs only while an MCP client is connected
-  and is stopped on exit. Telemetry is disabled.
+- **Short-lived server.** When this server starts PreFormServer, it stops the process on exit and disables telemetry by default. Externally managed servers have their own lifecycle.
 - **Remote mode** uses ssh keys only, validates the host string so it can never be
   parsed as an ssh option, binds the forward to 127.0.0.1, and sanitizes staged
   file names.
@@ -253,8 +239,8 @@ npm run build
 npm run smoke         # end-to-end against a real PreFormServer
 ```
 
-Issues and PRs are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md) for how to add
-a tool and what CI checks. Questions and "here is what I printed" go in
+See [CONTRIBUTING.md](CONTRIBUTING.md) for how to add
+a tool and what CI checks. Share questions and prints in
 [Discussions](https://github.com/mkebiclioglu/formlabs-local-mcp/discussions).
 Security reports: [SECURITY.md](SECURITY.md).
 
