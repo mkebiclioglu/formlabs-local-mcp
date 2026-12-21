@@ -93,7 +93,7 @@ To rehearse an upload, enable `FORMLABS_TOOLS=all` and set `FORMLABS_ALLOWED_PRI
 
 ### Version compatibility
 
-- This release tracks Formlabs Local API **1.0.0-alpha.2** (PreFormServer 3.66.0).
+- This release tracks Formlabs Local API **1.0.0-alpha.2** (PreFormServer 3.66.1).
 - `export_models` and `send_models_to_scene` require 3.65.0 or later. The first exports meshes without supports. The second implements Send to Build.
 - On 3.63, the server adds the missing Fuse X1 listing with an `unlisted` note. Version 3.65 lists it directly (`FUSX-1-0`, `FLP12G01`, 0.11 mm).
 - The installer selects the Apple Silicon build on arm64 Macs when available and falls back to Intel for older releases.
