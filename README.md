@@ -17,13 +17,13 @@ You’ll need Node.js 20 or later and access to PreFormServer, the headless vers
 ### 1. Check PreFormServer
 
 ```bash
-npx -y formlabs-local-mcp@1.1.3 doctor
+npx -y formlabs-local-mcp@1.2.0 doctor
 ```
 
 On a Mac, the server detects `/Applications/PreFormServer.app`. If you need a local installation, the following command downloads PreFormServer from Formlabs, checks the signature and installs it in your user directory.
 
 ```bash
-npx -y formlabs-local-mcp@1.1.3 install-preform
+npx -y formlabs-local-mcp@1.2.0 install-preform
 ```
 
 ### 2. Register one client
@@ -31,7 +31,7 @@ npx -y formlabs-local-mcp@1.1.3 install-preform
 For Claude Code, run this command in a terminal.
 
 ```bash
-claude mcp add --scope user --env FORMLABS_TOOLS=prep --transport stdio formlabs -- npx -y formlabs-local-mcp@1.1.3
+claude mcp add --scope user --env FORMLABS_TOOLS=prep --transport stdio formlabs -- npx -y formlabs-local-mcp@1.2.0
 ```
 
 For a client that uses `mcpServers`, merge the `formlabs` entry into its configuration.
@@ -41,7 +41,7 @@ For a client that uses `mcpServers`, merge the `formlabs` entry into its configu
   "mcpServers": {
     "formlabs": {
       "command": "npx",
-      "args": ["-y", "formlabs-local-mcp@1.1.3"],
+      "args": ["-y", "formlabs-local-mcp@1.2.0"],
       "env": { "FORMLABS_TOOLS": "prep" }
     }
   }
