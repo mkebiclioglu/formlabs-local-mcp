@@ -50,7 +50,7 @@ to directly.
 
 - Check request and response shapes in the
   [Local API reference](https://formlabs.com/support/Formlabs-API-downloads-and-release-notes)
-  for the version noted in the README.
+  for the [supported version](docs/reference.md#version-compatibility).
 - Add it to `src/tools.ts` next to similar tools. Any parameter that is a file
   path must go through `inputPath` / `outputPath` and the backend's
   `stageInput` / `outputPath` so remote mode keeps working.
